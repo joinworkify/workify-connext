@@ -22,7 +22,7 @@ kiri share 7781        # or a playit.gg TCP tunnel to 127.0.0.1:7781
 
 Installers for Windows and Mac are on the [Releases](../../releases) page. They are not signed yet:
 - Windows: if SmartScreen warns, choose More info, then Run anyway
-- Mac: right-click the app and choose Open the first time
+- Mac: the first time macOS blocks it, open System Settings → Privacy & Security and choose Open Anyway
 
 ## Build
 
