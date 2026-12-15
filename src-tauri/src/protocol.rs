@@ -15,14 +15,25 @@ pub const DEFAULT_PORT: u16 = 7781;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Ctl {
-    Hello { name: String, pass: String, v: u32 },
-    Welcome { id: u16 },
+    /// `admin` is the host key: only the app that started the room knows it.
+    Hello { name: String, pass: String, v: u32, #[serde(default)] admin: Option<String> },
+    Welcome { id: u16, #[serde(default)] admin: bool },
     Error { msg: String },
     Peers { peers: Vec<PeerInfo> },
+    /// Host only: disconnect someone.
+    Kick { id: u16 },
+    /// Host only: stop (or restart) forwarding someone's audio to everyone.
+    Mute { id: u16, muted: bool },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct PeerInfo {
     pub id: u16,
     pub name: String,
+    #[serde(default)]
+    pub host: bool,
+    #[serde(default)]
+    pub muted: bool,
 }
+
+pub const KICKED: &str = "Removed by the host";

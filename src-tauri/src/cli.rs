@@ -28,7 +28,8 @@ pub fn run(args: Vec<String>) -> Result<()> {
         Some("server") => {
             let pass = opt("--password").ok_or_else(|| anyhow!("--password required"))?;
             let rt = tokio::runtime::Runtime::new()?;
-            rt.block_on(server::run(([127, 0, 0, 1], port).into(), pass))
+            let l = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", port)))?;
+            rt.block_on(server::serve(l, pass, opt("--admin"), std::future::pending()))
         }
         Some(cmd @ ("host" | "join")) => {
             let pass = opt("--password").ok_or_else(|| anyhow!("--password required"))?;
@@ -55,6 +56,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 output_device: opt("--output"),
                 system: flag("--system"),
                 tone: opt("--tone").map(|t| t.parse()).transpose()?,
+                admin: None,
                 bitrate: opt("--bitrate").map(|b| b.parse()).transpose()?.unwrap_or(128_000),
             });
             if flag("--deaf") {

@@ -12,8 +12,10 @@ export async function mockInvoke(cmd: string, a: any): Promise<any> {
     case "save_settings": s = a.s; return;
     case "devices": return { inputs: ["MacBook Air Microphone", "AirPods Pro"], outputs: ["MacBook Air Speakers", "BlackHole 2ch"] };
     case "start": live = { state: "Connected", connected: true, my_id: 1, hosting: a.host, tunnel: a.host ? { state: "Ready", address: "crossing-experts-oldest-diploma.trycloudflare.com" } : null, muted: false, deafened: false, error: null,
-      peers: [{ id: 1, name: s.name }, { id: 2, name: "Aung Kyaw (Windows)" }, { id: 3, name: "Studio Mac" }], levels: {}, my_level: 0 }; return;
+      admin: a.host, peers: [{ id: 1, name: s.name, host: a.host, muted: false }, { id: 2, name: "Aung Kyaw (Windows)", host: false, muted: false }, { id: 3, name: "Studio Mac", host: !a.host, muted: false }], levels: {}, my_level: 0 }; return;
     case "stop": live = null; return;
+    case "kick": if (live) live = { ...live, peers: live.peers.filter((p) => p.id !== a.id) }; return;
+    case "host_mute": if (live) live = { ...live, peers: live.peers.map((p) => p.id === a.id ? { ...p, muted: a.muted } : p) }; return;
     case "set_flags": if (live) { live.muted = a.muted; live.deafened = a.deafened; } return;
     case "live": if (live) { live = { ...live, my_level: wave(1), levels: { "2": wave(2), "3": wave(3) * 0.05 } }; } return live;
   }

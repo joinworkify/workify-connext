@@ -117,17 +117,18 @@ fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> 
         return Err("Set a room password first".into());
     }
     let mut server_stop = None;
+    let admin = host.then(host_key);
     let url = if host {
         let std_listener = std::net::TcpListener::bind(("127.0.0.1", s.port))
             .map_err(|e| format!("Port {} can't be used: {e}", s.port))?;
         std_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let p = pass.clone();
+        let (p, key) = (pass.clone(), admin.clone());
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
             rt.block_on(async move {
                 let l = tokio::net::TcpListener::from_std(std_listener).unwrap();
-                let _ = server::serve(l, p, async {
+                let _ = server::serve(l, p, key, async {
                     let _ = rx.await;
                 })
                 .await;
@@ -152,6 +153,7 @@ fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> 
         system: s.system,
         tone: None,
         bitrate: s.bitrate,
+        admin,
     });
     let tunnel = if host { tunnel::start(s.port) } else { None };
     *slot = Some(Session { client, server_stop, hosting: host, tunnel });
@@ -184,6 +186,35 @@ fn live(state: State<AppState>) -> Option<Live> {
     })
 }
 
+/// A random key that proves to our own relay that this app is the host.
+/// It only travels over 127.0.0.1, so OS-seeded hashing is random enough.
+fn host_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    (0..4)
+        .map(|i| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() ^ i);
+            format!("{:016x}", h.finish())
+        })
+        .collect()
+}
+
+/// Host only: remove someone from the room.
+#[tauri::command]
+fn kick(id: u16, state: State<AppState>) {
+    if let Some(s) = state.session.lock().as_ref() {
+        s.client.send(protocol::Ctl::Kick { id });
+    }
+}
+
+/// Host only: mute or unmute someone for everyone.
+#[tauri::command]
+fn host_mute(id: u16, muted: bool, state: State<AppState>) {
+    if let Some(s) = state.session.lock().as_ref() {
+        s.client.send(protocol::Ctl::Mute { id, muted });
+    }
+}
+
 #[tauri::command]
 fn set_flags(muted: bool, deafened: bool, state: State<AppState>) {
     if let Some(s) = state.session.lock().as_ref() {
@@ -207,7 +238,7 @@ pub fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![settings, save_settings, devices, start, stop, live, set_flags])
+        .invoke_handler(tauri::generate_handler![settings, save_settings, devices, start, stop, live, set_flags, kick, host_mute])
         .run(tauri::generate_context!())
         .expect("failed to start Workify Connext");
 }

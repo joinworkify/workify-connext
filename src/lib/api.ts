@@ -8,10 +8,10 @@ export type Settings = {
   address: string; port: number; name: string; password: string; host_password: string;
   mic: boolean; mic_device: string | null; output_device: string | null; system: boolean; bitrate: number; theme: string;
 };
-export type Peer = { id: number; name: string };
+export type Peer = { id: number; name: string; host: boolean; muted: boolean };
 export type Live = {
   state: string; connected: boolean; my_id: number; peers: Peer[];
-  levels: Record<string, number>; my_level: number; error: string | null;
+  levels: Record<string, number>; my_level: number; error: string | null; admin: boolean;
   hosting: boolean; muted: boolean; deafened: boolean;
   tunnel: { state: string; address: string | null } | null;
 };
@@ -24,4 +24,6 @@ export const api = {
   stop: () => invoke<void>("stop"),
   live: () => invoke<Live | null>("live"),
   setFlags: (muted: boolean, deafened: boolean) => invoke<void>("set_flags", { muted, deafened }),
+  kick: (id: number) => invoke<void>("kick", { id }),
+  hostMute: (id: number, muted: boolean) => invoke<void>("host_mute", { id, muted }),
 };

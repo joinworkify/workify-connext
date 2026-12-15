@@ -24,6 +24,7 @@ pub struct Config {
     pub system: bool,
     pub tone: Option<f32>, // test source
     pub bitrate: i32,
+    pub admin: Option<String>, // host key, when this app started the room
 }
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -35,17 +36,23 @@ pub struct Status {
     pub levels: HashMap<u16, f32>,
     pub my_level: f32,
     pub error: Option<String>,
+    pub admin: bool, // this client may remove and mute people
 }
 
 pub struct Handle {
     pub status: Arc<Mutex<Status>>,
     pub muted: Arc<AtomicBool>,
     pub deafened: Arc<AtomicBool>,
+    cmd: mpsc::UnboundedSender<Ctl>,
     stop: Arc<AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Handle {
+    /// Host commands (remove, mute) go out over the open connection.
+    pub fn send(&self, c: Ctl) {
+        let _ = self.cmd.send(c);
+    }
     pub fn stop(mut self) {
         self.stop.store(true, Relaxed);
         for t in self.threads.drain(..) {
@@ -81,6 +88,7 @@ pub fn start(cfg: Config) -> Handle {
     let stop = Arc::new(AtomicBool::new(false));
     let mixer = Arc::new(Mixer::default());
     let (pkt_tx, pkt_rx) = mpsc::channel::<Vec<u8>>(64);
+    let (cmd, cmd_rx) = mpsc::unbounded_channel::<Ctl>();
     let my_level = Arc::new(AtomicU32::new(0));
     let mut threads = Vec::new();
 
@@ -184,11 +192,11 @@ pub fn start(cfg: Config) -> Handle {
         let (status, stop, mixer, my_level) = (status.clone(), stop.clone(), mixer.clone(), my_level.clone());
         threads.push(std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            rt.block_on(net_loop(cfg, status, stop, mixer, pkt_rx, my_level));
+            rt.block_on(net_loop(cfg, status, stop, mixer, pkt_rx, cmd_rx, my_level));
         }));
     }
 
-    Handle { status, muted, deafened, stop, threads }
+    Handle { status, muted, deafened, cmd, stop, threads }
 }
 
 async fn net_loop(
@@ -197,21 +205,24 @@ async fn net_loop(
     stop: Arc<AtomicBool>,
     mixer: Arc<Mixer>,
     mut pkt_rx: mpsc::Receiver<Vec<u8>>,
+    mut cmd_rx: mpsc::UnboundedReceiver<Ctl>,
     my_level: Arc<AtomicU32>,
 ) {
     let url = normalize_url(&cfg.url);
     let mut tries = 0u32;
     while !stop.load(Relaxed) {
         status.lock().state = if tries == 0 { format!("Connecting to {url}…") } else { "Reconnecting…".into() };
-        match session(&cfg, &url, &status, &stop, &mixer, &mut pkt_rx, &my_level).await {
+        match session(&cfg, &url, &status, &stop, &mixer, &mut pkt_rx, &mut cmd_rx, &my_level).await {
             Ok(()) => break,
             Err(e) => {
                 let mut s = status.lock();
                 s.connected = false;
                 s.peers.clear();
-                if e.to_string() == "wrong password" {
-                    s.state = "Wrong password".into();
-                    s.error = Some("Wrong password".into());
+                let msg = e.to_string();
+                if msg == "wrong password" || msg == KICKED {
+                    // final: reconnecting would only repeat it
+                    s.state = if msg == KICKED { KICKED.into() } else { "Wrong password".into() };
+                    s.error = Some(s.state.clone());
                     return;
                 }
                 s.state = format!("Disconnected: {e}");
@@ -234,15 +245,17 @@ async fn session(
     stop: &Arc<AtomicBool>,
     mixer: &Arc<Mixer>,
     pkt_rx: &mut mpsc::Receiver<Vec<u8>>,
+    cmd_rx: &mut mpsc::UnboundedReceiver<Ctl>,
     my_level: &Arc<AtomicU32>,
 ) -> Result<()> {
     let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url))
         .await
         .map_err(|_| anyhow!("timed out"))??;
     let (mut tx, mut rx) = ws.split();
-    let hello = Ctl::Hello { name: cfg.name.clone(), pass: cfg.pass.clone(), v: 1 };
+    let hello = Ctl::Hello { name: cfg.name.clone(), pass: cfg.pass.clone(), v: 1, admin: cfg.admin.clone() };
     tx.send(Message::Text(serde_json::to_string(&hello)?.into())).await?;
     while pkt_rx.try_recv().is_ok() {} // drop audio queued while offline
+    while cmd_rx.try_recv().is_ok() {} // and host clicks made while offline
 
     let mut decoders: HashMap<u16, opus::Decoder> = HashMap::new();
     let mut pcm = vec![0f32; 5760 * 2];
@@ -255,6 +268,9 @@ async fn session(
         tokio::select! {
             p = pkt_rx.recv() => {
                 if let Some(p) = p { tx.send(Message::Binary(p.into())).await?; }
+            }
+            c = cmd_rx.recv() => {
+                if let Some(c) = c { tx.send(Message::Text(serde_json::to_string(&c)?.into())).await?; }
             }
             m = rx.next() => {
                 let m = m.ok_or_else(|| anyhow!("closed"))??;
@@ -269,10 +285,11 @@ async fn session(
                         }
                     }
                     Message::Text(t) => match serde_json::from_str::<Ctl>(&t) {
-                        Ok(Ctl::Welcome { id }) => {
+                        Ok(Ctl::Welcome { id, admin }) => {
                             let mut s = status.lock();
                             s.connected = true;
                             s.my_id = id;
+                            s.admin = admin;
                             s.error = None;
                             s.state = "Connected".into();
                         }
