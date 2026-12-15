@@ -209,9 +209,29 @@ impl Mixer {
 }
 
 /// Play the mixer on the default output device.
-pub fn start_output(mixer: Arc<Mixer>, deaf: Arc<AtomicBool>) -> Result<cpal::Stream> {
+pub fn output_devices() -> Vec<String> {
     let host = cpal::default_host();
-    let dev = host.default_output_device().ok_or_else(|| anyhow!("no speaker found"))?;
+    host.output_devices()
+        .map(|it| it.filter_map(|d| d.description().ok().map(|x| x.name().to_string())).collect())
+        .unwrap_or_default()
+}
+
+/// Play the room on `name` (e.g. a loopback device that other apps record from), or the default speakers.
+pub fn start_output(name: Option<&str>, mixer: Arc<Mixer>, deaf: Arc<AtomicBool>) -> Result<cpal::Stream> {
+    let host = cpal::default_host();
+    let mut dev = None;
+    if let Some(name) = name {
+        for d in host.output_devices()? {
+            if d.description().map(|x| x.name() == name).unwrap_or(false) {
+                dev = Some(d);
+                break;
+            }
+        }
+    }
+    let dev = match dev {
+        Some(d) => d,
+        None => host.default_output_device().ok_or_else(|| anyhow!("no speaker found"))?,
+    };
     let cfg = dev.default_output_config()?;
     let fmt = cfg.sample_format();
     let sc: cpal::StreamConfig = cfg.into();

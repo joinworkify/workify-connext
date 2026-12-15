@@ -20,6 +20,7 @@ pub struct Config {
     pub pass: String,
     pub mic: bool,
     pub mic_device: Option<String>,
+    pub output_device: Option<String>,
     pub system: bool,
     pub tone: Option<f32>, // test source
     pub bitrate: i32,
@@ -52,6 +53,11 @@ impl Handle {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+const MIC_SILENT: &str = "Your microphone is sending silence. Allow Workify Connext in System Settings → Privacy & Security → Microphone, then leave and join again.";
+#[cfg(not(target_os = "macos"))]
+const MIC_SILENT: &str = "Your microphone is sending silence. Check Settings → Privacy & security → Microphone, then leave and join again.";
 
 pub fn normalize_url(s: &str) -> String {
     let s = s.trim().trim_end_matches('/');
@@ -87,7 +93,7 @@ pub fn start(cfg: Config) -> Handle {
         let (mic_fifo, sys_fifo) = (mic_fifo.clone(), sys_fifo.clone());
         threads.push(std::thread::spawn(move || {
             let err = |s: &Arc<Mutex<Status>>, m: String| s.lock().error = Some(m);
-            let _out = audio::start_output(mixer, deafened)
+            let _out = audio::start_output(cfg.output_device.as_deref(), mixer, deafened)
                 .map_err(|e| err(&status, format!("Speaker: {e}")))
                 .ok();
             let _mic = if cfg.mic {
@@ -120,7 +126,7 @@ pub fn start(cfg: Config) -> Handle {
 
     // encoder: pull 20 ms from the active sources, mix, encode, queue for sending
     {
-        let (cfg, stop, muted, my_level) = (cfg.clone(), stop.clone(), muted.clone(), my_level.clone());
+        let (cfg, stop, muted, my_level, status) = (cfg.clone(), stop.clone(), muted.clone(), my_level.clone(), status.clone());
         threads.push(std::thread::spawn(move || {
             let sys_on = cfg.system || cfg.tone.is_some();
             if !cfg.mic && !sys_on {
@@ -137,12 +143,23 @@ pub fn start(cfg: Config) -> Handle {
             } else {
                 (sys_fifo, None)
             };
+            let mut silent = 0u32; // 20 ms frames of exact silence from the mic
             while !stop.load(Relaxed) {
                 if primary.len() < FRAME_SAMPLES {
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
                 }
                 primary.pop_into(&mut a);
+                // macOS hands a denied app pure digital silence; a real mic always has some noise
+                if cfg.mic {
+                    if audio::peak(&a) < 1e-7 { silent += 1 } else if silent > 0 {
+                        if silent >= 150 { status.lock().error = None; }
+                        silent = 0;
+                    }
+                    if silent == 150 {
+                        status.lock().error = Some(MIC_SILENT.into());
+                    }
+                }
                 if let Some(s) = &secondary {
                     s.pop_into(&mut b);
                     for (x, y) in a.iter_mut().zip(&b) {

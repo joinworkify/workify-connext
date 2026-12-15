@@ -15,8 +15,9 @@ export function Sending({ s }: { s: Settings }) {
 const check = "size-4 accent-[var(--accent)]";
 
 export function Audio({ s, update, live }: { s: Settings; update: (p: Partial<Settings>) => void; live: Live | null }) {
-  const [devices, setDevices] = useState<string[]>([]);
+  const [devices, setDevices] = useState<{ inputs: string[]; outputs: string[] }>({ inputs: [], outputs: [] });
   useEffect(() => { api.devices().then(setDevices).catch(() => {}); }, []);
+  const loopback = devices.outputs.find((d) => /blackhole|loopback|cable input/i.test(d));
   return (
     <Page title="Audio">
       <div className="flex max-w-[560px] flex-col gap-6 p-6">
@@ -31,7 +32,7 @@ export function Audio({ s, update, live }: { s: Settings; update: (p: Partial<Se
               onChange={(e) => update({ mic_device: e.target.value || null })}
               className="ml-6 h-9 rounded-lg border border-line bg-card px-2 text-ink disabled:opacity-60">
               <option value="">System default</option>
-              {devices.map((d) => <option key={d} value={d}>{d}</option>)}
+              {devices.inputs.map((d) => <option key={d} value={d}>{d}</option>)}
             </select>
           </div>
           <div className="flex flex-col gap-1">
@@ -44,6 +45,20 @@ export function Audio({ s, update, live }: { s: Settings; update: (p: Partial<Se
               On a Mac, allow Screen &amp; System Audio Recording the first time.
             </p>
           </div>
+        </Card>
+        <Card className="flex flex-col gap-2">
+          <span className="font-medium">Play the room on</span>
+          <select aria-label="Play the room on" value={s.output_device ?? ""}
+            onChange={(e) => update({ output_device: e.target.value || null })}
+            className="h-9 rounded-lg border border-line bg-card px-2 text-ink">
+            <option value="">System default</option>
+            {devices.outputs.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+          <p className="text-[13px] text-ink-3">
+            To record the room in another app, choose a loopback device here
+            {loopback ? <> like <span className="text-ink-2">{loopback}</span></> : " (BlackHole on Mac, VB-Cable on Windows)"}, then pick the same
+            device as the microphone in that app. The other people's voices arrive there like a mic.
+          </p>
         </Card>
         <Card className="flex flex-col gap-2">
           <span className="font-medium">Quality</span>

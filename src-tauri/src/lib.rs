@@ -23,6 +23,7 @@ pub struct Settings {
     pub host_password: String,
     pub mic: bool,
     pub mic_device: Option<String>,
+    pub output_device: Option<String>,
     pub system: bool,
     pub bitrate: i32,
     pub theme: String,
@@ -38,6 +39,7 @@ impl Default for Settings {
             host_password: String::new(),
             mic: true,
             mic_device: None,
+            output_device: None,
             system: false,
             bitrate: 128_000,
             theme: "system".into(),
@@ -92,9 +94,15 @@ fn save_settings(s: Settings) -> Result<(), String> {
     std::fs::write(p, serde_json::to_vec_pretty(&s).unwrap()).map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+struct Devices {
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+}
+
 #[tauri::command]
-fn devices() -> Vec<String> {
-    audio::input_devices()
+fn devices() -> Devices {
+    Devices { inputs: audio::input_devices(), outputs: audio::output_devices() }
 }
 
 /// Host: start the relay on this computer, then join it. Join: connect to `address`.
@@ -140,6 +148,7 @@ fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> 
         pass,
         mic: s.mic,
         mic_device: s.mic_device.clone(),
+        output_device: s.output_device.clone(),
         system: s.system,
         tone: None,
         bitrate: s.bitrate,

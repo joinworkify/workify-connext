@@ -52,6 +52,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 pass,
                 mic: !flag("--no-mic"),
                 mic_device: opt("--mic"),
+                output_device: opt("--output"),
                 system: flag("--system"),
                 tone: opt("--tone").map(|t| t.parse()).transpose()?,
                 bitrate: opt("--bitrate").map(|b| b.parse()).transpose()?.unwrap_or(128_000),

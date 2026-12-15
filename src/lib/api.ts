@@ -6,7 +6,7 @@ const invoke = <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> =>
 
 export type Settings = {
   address: string; port: number; name: string; password: string; host_password: string;
-  mic: boolean; mic_device: string | null; system: boolean; bitrate: number; theme: string;
+  mic: boolean; mic_device: string | null; output_device: string | null; system: boolean; bitrate: number; theme: string;
 };
 export type Peer = { id: number; name: string };
 export type Live = {
@@ -19,7 +19,7 @@ export type Live = {
 export const api = {
   settings: () => invoke<Settings>("settings"),
   saveSettings: (s: Settings) => invoke<void>("save_settings", { s }),
-  devices: () => invoke<string[]>("devices"),
+  devices: () => invoke<{ inputs: string[]; outputs: string[] }>("devices"),
   start: (host: boolean, s: Settings) => invoke<void>("start", { host, s }),
   stop: () => invoke<void>("stop"),
   live: () => invoke<Live | null>("live"),
