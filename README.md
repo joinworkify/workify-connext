@@ -8,7 +8,7 @@ Live two-way audio rooms for Windows and Mac. One computer hosts the room, every
 
 ## Use it
 
-**Host** (the receiving computer): open **Host a room**, set a password, press **Start room**. To let people in from the internet, share the port with a tunnel and send them the address it prints:
+**Host** (the receiving computer): open **Host a room**, set a password, press **Start room**. If `cloudflared` is installed (`brew install cloudflared` on Mac), the Room page shows a public address after a few seconds; send it and the password to the people joining. Without cloudflared, share the port yourself:
 
 ```
 kiri share 7781        # or a playit.gg TCP tunnel to 127.0.0.1:7781

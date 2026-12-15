@@ -13,6 +13,7 @@ export type Live = {
   state: string; connected: boolean; my_id: number; peers: Peer[];
   levels: Record<string, number>; my_level: number; error: string | null;
   hosting: boolean; muted: boolean; deafened: boolean;
+  tunnel: { state: string; address: string | null } | null;
 };
 
 export const api = {

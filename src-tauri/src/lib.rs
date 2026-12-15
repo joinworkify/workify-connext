@@ -4,6 +4,7 @@ mod client;
 mod protocol;
 mod server;
 mod syscap;
+mod tunnel;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,7 @@ struct Session {
     client: client::Handle,
     server_stop: Option<tokio::sync::oneshot::Sender<()>>,
     hosting: bool,
+    tunnel: Option<tunnel::Tunnel>,
 }
 
 #[derive(Default)]
@@ -70,6 +72,7 @@ struct Live {
     #[serde(flatten)]
     status: client::Status,
     hosting: bool,
+    tunnel: Option<tunnel::Info>,
     muted: bool,
     deafened: bool,
 }
@@ -141,11 +144,13 @@ fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> 
         tone: None,
         bitrate: s.bitrate,
     });
-    *slot = Some(Session { client, server_stop, hosting: host });
+    let tunnel = if host { tunnel::start(s.port) } else { None };
+    *slot = Some(Session { client, server_stop, hosting: host, tunnel });
     Ok(())
 }
 
 fn stop_session(sess: Session) {
+    drop(sess.tunnel);
     sess.client.stop();
     if let Some(tx) = sess.server_stop {
         let _ = tx.send(());
@@ -164,6 +169,7 @@ fn live(state: State<AppState>) -> Option<Live> {
     state.session.lock().as_ref().map(|s| Live {
         status: s.client.status.lock().clone(),
         hosting: s.hosting,
+        tunnel: s.tunnel.as_ref().map(|t| t.info.lock().clone()),
         muted: s.client.muted.load(Relaxed),
         deafened: s.client.deafened.load(Relaxed),
     })

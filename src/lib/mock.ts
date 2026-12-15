@@ -11,7 +11,7 @@ export async function mockInvoke(cmd: string, a: any): Promise<any> {
     case "settings": return s;
     case "save_settings": s = a.s; return;
     case "devices": return ["MacBook Air Microphone", "AirPods Pro"];
-    case "start": live = { state: "Connected", connected: true, my_id: 1, hosting: a.host, muted: false, deafened: false, error: null,
+    case "start": live = { state: "Connected", connected: true, my_id: 1, hosting: a.host, tunnel: a.host ? { state: "Ready", address: "crossing-experts-oldest-diploma.trycloudflare.com" } : null, muted: false, deafened: false, error: null,
       peers: [{ id: 1, name: s.name }, { id: 2, name: "Aung Kyaw (Windows)" }, { id: 3, name: "Studio Mac" }], levels: {}, my_level: 0 }; return;
     case "stop": live = null; return;
     case "set_flags": if (live) { live.muted = a.muted; live.deafened = a.deafened; } return;

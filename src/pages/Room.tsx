@@ -59,10 +59,15 @@ export function Room({ s, live, leave }: { s: Settings; live: Live; leave: () =>
             <div>
               <h2 className="font-medium">Invite people</h2>
               <p className="text-[13px] text-ink-3">
-                Run the share command in Terminal on this Mac. It prints an address; send that and the password.
+                {live.tunnel?.address
+                  ? "Send both to the people joining. The address changes each time you start a room."
+                  : live.tunnel
+                    ? live.tunnel.state
+                    : "To get a public address automatically, install cloudflared (brew install cloudflared). Or share the port yourself with kiri share or playit."}
               </p>
             </div>
-            <CopyLine label="Command" value={`kiri share ${s.port}`} />
+            {live.tunnel?.address && <CopyLine label="Address" value={live.tunnel.address} />}
+            {!live.tunnel && <CopyLine label="Command" value={`kiri share ${s.port}`} />}
             <CopyLine label="Password" value={s.host_password} />
           </Card>
         )}

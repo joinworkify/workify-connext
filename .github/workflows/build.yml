@@ -16,7 +16,7 @@ jobs:
         include:
           - os: windows-latest
             args: ""
-          - os: macos-14
+          - os: macos-latest
             args: "--target aarch64-apple-darwin"
     runs-on: ${{ matrix.os }}
     steps:
@@ -27,12 +27,12 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.os == 'macos-14' && 'aarch64-apple-darwin' || '' }}
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
       - name: Install cmake (Opus build)
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-latest'
         run: brew install cmake || true
       - run: npm ci
       - uses: tauri-apps/tauri-action@v0
