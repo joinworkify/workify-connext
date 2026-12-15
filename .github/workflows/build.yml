@@ -38,6 +38,8 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
           releaseName: Workify Connext ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
@@ -45,5 +47,6 @@ jobs:
             Windows: download the `-setup.exe`, run it. If SmartScreen warns, choose More info, then Run anyway.
             Mac (Apple Silicon): download the `.dmg` and drag the app to Applications. The first time macOS blocks it, open System Settings → Privacy & Security and choose Open Anyway.
           releaseDraft: false
-          prerelease: true
+          prerelease: false # the updater reads /releases/latest, which skips prereleases
+          includeUpdaterJson: true
           args: ${{ matrix.args }}

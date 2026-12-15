@@ -7,6 +7,8 @@ import { Join } from "@/pages/Join";
 import { Host } from "@/pages/Host";
 import { Room } from "@/pages/Room";
 import { Audio } from "@/pages/Audio";
+import { useUpdate } from "@/lib/update";
+import { UpdateBox } from "@/components/UpdateBox";
 
 type View = "room" | "join" | "host" | "audio";
 
@@ -16,6 +18,7 @@ export function App() {
   const [live, setLive] = useState<Live | null>(null);
   const [problem, setProblem] = useState("");
   const pageRef = useRef<HTMLDivElement>(null);
+  const upd = useUpdate();
   const setView = (v: View) => {
     setViewState(v);
     pageRef.current?.classList.remove("page-in");
@@ -93,6 +96,7 @@ export function App() {
           <span className="flex-1">Audio</span>
         </button>
         <div className="mt-auto flex flex-col items-center gap-2 pt-3">
+          <UpdateBox u={upd} inRoom={!!live} />
           {s && <Segmented label="Theme" value={s.theme as Theme} onChange={(t) => { applyTheme(t); update({ theme: t }); }}
             options={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} />}
         </div>
