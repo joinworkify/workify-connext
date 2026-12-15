@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+/* Same system as Workify Outreach: graphite surfaces, Workify green as the only accent. */
+:root {
+  color-scheme: light dark;
+  --side: light-dark(#f4f4f5, #0f0f10); --page: light-dark(#fafafa, #141415);
+  --card: light-dark(#ffffff, #19191b); --raised: light-dark(#ececee, #232325);
+  --line: light-dark(rgb(23 23 23 / 0.09), rgb(237 237 237 / 0.09));
+  --ink: light-dark(#171717, #ededed); --ink-2: light-dark(#525252, #a1a1a6); --ink-3: light-dark(#6b6b6f, #8e8e94);
+  --accent: #15803d; --accent-press: #166534; --accent-ink: #ffffff; --accent-text: light-dark(#15803d, #4cc38a);
+  --warn: light-dark(#92600a, #d9a441); --bad: light-dark(#b91c1c, #f0686c);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+@theme inline {
+  --color-side: var(--side); --color-page: var(--page); --color-card: var(--card);
+  --color-raised: var(--raised); --color-line: var(--line); --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2); --color-ink-3: var(--ink-3); --color-accent: var(--accent);
+  --color-accent-press: var(--accent-press); --color-accent-ink: var(--accent-ink);
+  --color-accent-text: var(--accent-text); --color-warn: var(--warn); --color-bad: var(--bad);
+  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+html, body, #root { height: 100%; }
+body { background: var(--page); color: var(--ink); font: 400 14px/20px var(--font-sans); -webkit-font-smoothing: antialiased; }
+:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.lucide { width: 16px; height: 16px; stroke-width: 1.5; flex: none; }
+
+
+/* Level meter segments light up left to right; the last few warn of clipping. */
+.seg { transition: background-color 60ms linear; }
+@keyframes page-in { from { opacity: 0; transform: translateY(4px); } }
+.page-in { animation: page-in 160ms var(--ease-out); }
+@media (prefers-reduced-motion: reduce) { .page-in, .seg { animation: none; transition: none; } }

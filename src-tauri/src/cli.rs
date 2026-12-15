@@ -1,0 +1,80 @@
+//! Headless commands, for testing and for a relay without a window.
+
+use anyhow::{Result, anyhow};
+use crate::{audio, client, protocol::DEFAULT_PORT, server};
+use std::time::Duration;
+
+const USAGE: &str = "workify-connext — live two-way audio
+
+  workify-connext                      open the app window
+  workify-connext host  [--port N] --password P [--name N] [--no-mic] [--system]
+  workify-connext join  ADDRESS --password P [--name N] [--no-mic] [--system]
+  workify-connext server [--port N] --password P      relay only, no audio
+  workify-connext devices                              list microphones";
+
+pub fn run(args: Vec<String>) -> Result<()> {
+    let flag = |k: &str| args.iter().any(|a| a == k);
+    let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let port: u16 = opt("--port").map(|p| p.parse()).transpose()?.unwrap_or(DEFAULT_PORT);
+
+    match args.first().map(String::as_str) {
+        None => Ok(()),
+        Some("devices") => {
+            for d in audio::input_devices() {
+                println!("{d}");
+            }
+            Ok(())
+        }
+        Some("server") => {
+            let pass = opt("--password").ok_or_else(|| anyhow!("--password required"))?;
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(server::run(([127, 0, 0, 1], port).into(), pass))
+        }
+        Some(cmd @ ("host" | "join")) => {
+            let pass = opt("--password").ok_or_else(|| anyhow!("--password required"))?;
+            let url = if cmd == "host" {
+                let p = pass.clone();
+                std::thread::spawn(move || {
+                    let rt = tokio::runtime::Runtime::new().unwrap();
+                    if let Err(e) = rt.block_on(server::run(([127, 0, 0, 1], port).into(), p)) {
+                        eprintln!("[server] {e}");
+                        std::process::exit(1);
+                    }
+                });
+                std::thread::sleep(Duration::from_millis(200));
+                format!("ws://127.0.0.1:{port}")
+            } else {
+                args.get(1).cloned().ok_or_else(|| anyhow!("join needs an ADDRESS"))?
+            };
+            let h = client::start(client::Config {
+                url,
+                name: opt("--name").unwrap_or_else(|| cmd.to_string()),
+                pass,
+                mic: !flag("--no-mic"),
+                mic_device: opt("--mic"),
+                system: flag("--system"),
+                tone: opt("--tone").map(|t| t.parse()).transpose()?,
+                bitrate: opt("--bitrate").map(|b| b.parse()).transpose()?.unwrap_or(128_000),
+            });
+            if flag("--deaf") {
+                h.deafened.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let s = h.status.lock().clone();
+                let peers: Vec<String> = s
+                    .peers
+                    .iter()
+                    .filter(|p| p.id != s.my_id)
+                    .map(|p| format!("{}={:.2}", p.name, s.levels.get(&p.id).copied().unwrap_or(0.0)))
+                    .collect();
+                println!("{} | me={:.2} | {}{}", s.state, s.my_level, peers.join(" "),
+                    s.error.as_deref().map(|e| format!(" | ! {e}")).unwrap_or_default());
+            }
+        }
+        _ => {
+            println!("{USAGE}");
+            Ok(())
+        }
+    }
+}

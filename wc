@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# workify-connext control: ./wc up | down | status | logs | password | claim
+set -euo pipefail
+cd "$(dirname "$0")"
+CFG="$HOME/.config/workify-connext"
+KEY="$CFG/playit.key"
+dc() { docker compose "$@"; }
+
+case "${1:-status}" in
+  up)
+    if [ -s "$KEY" ]; then dc up -d
+    else echo "No playit key yet (run: ./wc claim). Starting Mumble only."; dc up -d mumble; fi
+    "$0" status ;;
+  down)
+    dc down ;;
+  status)
+    dc ps --format 'table {{.Name}}\t{{.State}}\t{{.Status}}'
+    if nc -z -G 2 127.0.0.1 64738 2>/dev/null; then echo "Mumble: listening on 127.0.0.1:64738"
+    else echo "Mumble: NOT reachable on 127.0.0.1:64738"; fi
+    [ -s "$CFG/address" ] && echo "Public address: $(cat "$CFG/address")" || true ;;
+  logs)
+    dc logs --tail 50 -f ;;
+  password)
+    sed -n 's/^MUMBLE_CONFIG_SERVERPASSWORD=//p' "$CFG/secrets.env" ;;
+  address)
+    # save the public address shown on playit.gg, e.g.: ./wc address something.gl.joinmc.link:12345
+    echo "$2" > "$CFG/address"; echo "Saved." ;;
+  claim)
+    # one-time: link this agent to your playit.gg account and store the secret key
+    P="${PLAYIT_CLI:?set PLAYIT_CLI to the playit CLI binary}"
+    code=$("$P" claim generate)
+    echo "Open this URL, log in to playit.gg and approve the agent:"
+    "$P" claim url "$code"
+    # exchange prints prompts while it waits; the secret is the final line
+    umask 077; "$P" claim exchange "$code" | tail -n 1 > "$KEY.tmp" && mv "$KEY.tmp" "$KEY"
+    echo "Key saved to $KEY"; dc up -d ;;
+  *) echo "usage: $0 up|down|status|logs|password|address HOST:PORT|claim"; exit 1 ;;
+esac

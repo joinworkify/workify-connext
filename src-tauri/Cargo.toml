@@ -1,0 +1,40 @@
+[package]
+name = "workify-connext"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "workify_connext_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+anyhow = "1.0.105"
+cpal = "0.18.2"
+crossbeam-channel = "0.5.17"
+futures-util = "0.3.34"
+opus = "0.4.0"
+parking_lot = "0.12.5"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["full"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+screencapturekit = "12"
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28"
+
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "none" # macOS 27's strip writes mis-aligned LINKEDIT; strip in CI/packaging instead
+
+[profile.release.build-override]
+strip = "none"

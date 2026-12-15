@@ -1,0 +1,196 @@
+mod audio;
+mod cli;
+mod client;
+mod protocol;
+mod server;
+mod syscap;
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
+use tauri::State;
+
+/// What the window remembers between launches.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Settings {
+    pub address: String,
+    pub port: u16,
+    pub name: String,
+    pub password: String,
+    pub host_password: String,
+    pub mic: bool,
+    pub mic_device: Option<String>,
+    pub system: bool,
+    pub bitrate: i32,
+    pub theme: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            address: String::new(),
+            port: protocol::DEFAULT_PORT,
+            name: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "Guest".into()),
+            password: String::new(),
+            host_password: String::new(),
+            mic: true,
+            mic_device: None,
+            system: false,
+            bitrate: 128_000,
+            theme: "system".into(),
+        }
+    }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"));
+    base.map(|b| b.join("workify-connext").join("settings.json"))
+}
+
+struct Session {
+    client: client::Handle,
+    server_stop: Option<tokio::sync::oneshot::Sender<()>>,
+    hosting: bool,
+}
+
+#[derive(Default)]
+struct AppState {
+    session: Mutex<Option<Session>>,
+}
+
+#[derive(Serialize)]
+struct Live {
+    #[serde(flatten)]
+    status: client::Status,
+    hosting: bool,
+    muted: bool,
+    deafened: bool,
+}
+
+#[tauri::command]
+fn settings() -> Settings {
+    settings_path()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_settings(s: Settings) -> Result<(), String> {
+    let p = settings_path().ok_or("no settings folder")?;
+    std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(p, serde_json::to_vec_pretty(&s).unwrap()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn devices() -> Vec<String> {
+    audio::input_devices()
+}
+
+/// Host: start the relay on this computer, then join it. Join: connect to `address`.
+#[tauri::command]
+fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> {
+    let mut slot = state.session.lock();
+    if let Some(old) = slot.take() {
+        stop_session(old);
+    }
+    let pass = if host { s.host_password.clone() } else { s.password.clone() };
+    if pass.trim().is_empty() {
+        return Err("Set a room password first".into());
+    }
+    let mut server_stop = None;
+    let url = if host {
+        let std_listener = std::net::TcpListener::bind(("127.0.0.1", s.port))
+            .map_err(|e| format!("Port {} can't be used: {e}", s.port))?;
+        std_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let p = pass.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async move {
+                let l = tokio::net::TcpListener::from_std(std_listener).unwrap();
+                let _ = server::serve(l, p, async {
+                    let _ = rx.await;
+                })
+                .await;
+            });
+        });
+        server_stop = Some(tx);
+        format!("ws://127.0.0.1:{}", s.port)
+    } else {
+        if s.address.trim().is_empty() {
+            return Err("Enter the host's address".into());
+        }
+        s.address.clone()
+    };
+    let name = if s.name.trim().is_empty() { Settings::default().name } else { s.name.trim().to_string() };
+    let client = client::start(client::Config {
+        url,
+        name,
+        pass,
+        mic: s.mic,
+        mic_device: s.mic_device.clone(),
+        system: s.system,
+        tone: None,
+        bitrate: s.bitrate,
+    });
+    *slot = Some(Session { client, server_stop, hosting: host });
+    Ok(())
+}
+
+fn stop_session(sess: Session) {
+    sess.client.stop();
+    if let Some(tx) = sess.server_stop {
+        let _ = tx.send(());
+    }
+}
+
+#[tauri::command]
+fn stop(state: State<AppState>) {
+    if let Some(s) = state.session.lock().take() {
+        stop_session(s);
+    }
+}
+
+#[tauri::command]
+fn live(state: State<AppState>) -> Option<Live> {
+    state.session.lock().as_ref().map(|s| Live {
+        status: s.client.status.lock().clone(),
+        hosting: s.hosting,
+        muted: s.client.muted.load(Relaxed),
+        deafened: s.client.deafened.load(Relaxed),
+    })
+}
+
+#[tauri::command]
+fn set_flags(muted: bool, deafened: bool, state: State<AppState>) {
+    if let Some(s) = state.session.lock().as_ref() {
+        s.client.muted.store(muted, Relaxed);
+        s.client.deafened.store(deafened, Relaxed);
+    }
+}
+
+pub fn main() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("-psn")).collect();
+    if !args.is_empty() {
+        if let Err(e) = cli::run(args) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    tauri::Builder::default()
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![settings, save_settings, devices, start, stop, live, set_flags])
+        .run(tauri::generate_context!())
+        .expect("failed to start Workify Connext");
+}
