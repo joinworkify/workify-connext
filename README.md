@@ -45,5 +45,3 @@ workify-connext server --password P
 ## How it works
 
 `src-tauri/src/server.rs` is a small WebSocket relay: it checks the password and forwards each person's Opus packets to everyone else. `client.rs` captures, encodes, decodes and mixes, with a jitter buffer per person. `syscap.rs` captures computer sound with ScreenCaptureKit on Mac and WASAPI process loopback on Windows. The interface in `src/` is React, styled like Workify Outreach.
-
-`compose.yaml` and `wc` are an older Mumble + playit setup kept as a fallback.
