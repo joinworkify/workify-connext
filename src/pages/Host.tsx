@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { ArrowRight, RefreshCw } from "lucide-react";
-import type { Live, Settings } from "@/lib/api";
+import { api, NAME_SUFFIX, type Live, type Settings } from "@/lib/api";
 import { Button, Card, Field, Input, Page } from "@/components/ui";
 import { Sending } from "@/pages/Audio";
 
@@ -11,6 +12,9 @@ const newPassword = () => {
 export function Host({ s, update, live, start, goRoom }: {
   s: Settings; update: (p: Partial<Settings>) => void; live: Live | null; start: () => void; goRoom: () => void;
 }) {
+  const [login, setLogin] = useState(false);
+  useEffect(() => { api.loginItem().then(setLogin).catch(() => {}); }, []);
+  const slug = (v: string) => v.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+/, "").slice(0, 32);
   return (
     <Page title="Host a room">
       <form className="flex max-w-[560px] flex-col gap-6 p-6" onSubmit={(e) => { e.preventDefault(); start(); }}>
@@ -27,10 +31,25 @@ export function Host({ s, update, live, start, goRoom }: {
               </Button>
             </div>
           </Field>
+          <Field label="Room name" hint={s.direct ? "People on your network type this instead of an address" : "Turn on direct connections below to use it"}>
+            <div className="flex items-center gap-2">
+              <Input value={s.profile} onChange={(e) => update({ profile: slug(e.target.value) })}
+                onBlur={() => update({ profile: s.profile.replace(/-+$/, "") })}
+                spellCheck={false} autoCapitalize="off" className="w-44 font-mono" aria-label="Room name" />
+              <span className="font-mono text-[13px] text-ink-3">{NAME_SUFFIX}</span>
+            </div>
+          </Field>
           <Field label="Port" hint="Only change it if 7781 is taken">
             <Input inputMode="numeric" value={s.port} className="w-28 font-mono tabular-nums"
               onChange={(e) => { const n = Number(e.target.value.replace(/\D/g, "")); if (n <= 65535) update({ port: n }); }} />
           </Field>
+        </Card>
+        <Card className="flex flex-col gap-4">
+          <Toggle checked={s.direct} onChange={(v) => update({ direct: v })} label="Allow direct connections"
+            hint="People on your network, Tailscale or a forwarded port join by room name or IP, without the tunnel" />
+          <Toggle checked={s.host_on_open} onChange={(v) => update({ host_on_open: v })} label="Start this room when the app opens"
+            hint="With the next setting, the room comes back by itself after a restart" />
+          <Toggle checked={login} onChange={(v) => api.loginItem(v).then(setLogin).catch(() => {})} label="Open Workify Connext when you log in" />
         </Card>
         <Sending s={s} />
         <div className="flex items-center gap-3">
@@ -42,5 +61,17 @@ export function Host({ s, update, live, start, goRoom }: {
         </div>
       </form>
     </Page>
+  );
+}
+
+function Toggle({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <label className="flex items-center gap-2 font-medium">
+        <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        {label}
+      </label>
+      {hint && <p className="ml-6 text-[13px] text-ink-3">{hint}</p>}
+    </div>
   );
 }

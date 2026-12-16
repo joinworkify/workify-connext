@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, Headphones, HeadphoneOff, LogOut, Mic, MicOff, UserX } from "lucide-react";
-import { api, type Live, type Settings } from "@/lib/api";
+import { api, NAME_SUFFIX, type Live, type Settings } from "@/lib/api";
 import { Button, Card, cx, Meter, Page } from "@/components/ui";
 
 function CopyLine({ label, value }: { label: string; value: string }) {
@@ -9,7 +9,7 @@ function CopyLine({ label, value }: { label: string; value: string }) {
     <div className="flex items-center gap-3">
       <span className="w-20 flex-none text-ink-2">{label}</span>
       <code className="min-w-0 flex-1 truncate rounded-md bg-raised px-2 py-1 font-mono text-[13px]">{value}</code>
-      <Button look="quiet" aria-label={`Copy ${label.toLowerCase()}`} title="Copy"
+      <Button look="quiet" aria-label={`Copy ${label ? label.toLowerCase() : value}`} title="Copy"
         onClick={() => navigator.clipboard.writeText(value).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); })}>
         {done ? <Check aria-hidden /> : <Copy aria-hidden />}
       </Button>
@@ -53,11 +53,12 @@ export function Room({ s, live, leave }: { s: Settings; live: Live; leave: () =>
     </>}>
       <div className="flex max-w-[720px] flex-col gap-6 p-6">
         {live.error && <p role="alert" className="text-[13px] text-bad">{live.error}</p>}
+        {live.waiting && <p className="text-[13px] text-warn">{live.state}</p>}
         {people.find((p) => p.id === live.my_id)?.muted && (
           <p className="text-[13px] text-warn">The host muted you. Nobody hears you until they unmute you.</p>
         )}
         <section className="rounded-xl border border-line bg-card">
-          {people.length === 0 && <p className="px-5 py-4 text-ink-3">{live.state}</p>}
+          {people.length === 0 && <p className="px-5 py-4 text-ink-3">{live.waiting ? "Nobody here until the host is back" : live.state}</p>}
           {people.map((p, i) => {
             const me = p.id === live.my_id;
             const level = me ? live.my_level : live.levels[String(p.id)] ?? 0;
@@ -96,15 +97,18 @@ export function Room({ s, live, leave }: { s: Settings; live: Live; leave: () =>
             <div>
               <h2 className="font-medium">Invite people</h2>
               <p className="text-[13px] text-ink-3">
+                {live.direct.length > 0 && "On the same network, people join with the name or IP. "}
                 {live.tunnel?.address
-                  ? "Send both to the people joining. The address changes each time you start a room."
+                  ? "Over the internet, send the address. It changes each time the room starts."
                   : live.tunnel
                     ? live.tunnel.state
-                    : "To get a public address automatically, install cloudflared (brew install cloudflared). Or share the port yourself with kiri share or playit."}
+                    : "For the internet, install cloudflared (brew install cloudflared) to get a public address automatically."}
               </p>
             </div>
+            {live.direct.length > 0 && <CopyLine label="Name" value={`${s.profile}${NAME_SUFFIX}`} />}
+            {live.direct.map((a, i) => <CopyLine key={a} label={i === 0 ? "IP" : ""} value={a} />)}
             {live.tunnel?.address && <CopyLine label="Address" value={live.tunnel.address} />}
-            {!live.tunnel && <CopyLine label="Command" value={`kiri share ${s.port}`} />}
+            {!live.tunnel && live.direct.length === 0 && <CopyLine label="Command" value={`kiri share ${s.port}`} />}
             <CopyLine label="Password" value={s.host_password} />
           </Card>
         )}

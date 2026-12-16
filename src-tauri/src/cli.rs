@@ -7,8 +7,8 @@ use std::time::Duration;
 const USAGE: &str = "workify-connext — live two-way audio
 
   workify-connext                      open the app window
-  workify-connext host  [--port N] --password P [--name N] [--no-mic] [--system]
-  workify-connext join  ADDRESS --password P [--name N] [--no-mic] [--system]
+  workify-connext host  [--port N] --password P [--name N] [--profile NAME] [--no-mic] [--system]
+  workify-connext join  ADDRESS|NAME --password P [--name N] [--no-mic] [--system]
   workify-connext server [--port N] --password P      relay only, no audio
   workify-connext devices                              list microphones";
 
@@ -33,11 +33,16 @@ pub fn run(args: Vec<String>) -> Result<()> {
         }
         Some(cmd @ ("host" | "join")) => {
             let pass = opt("--password").ok_or_else(|| anyhow!("--password required"))?;
+            // --profile NAME: listen on all interfaces and announce NAME.workify.connext on the network
+            let profile = opt("--profile");
+            let public = profile.is_some();
+            let _advert = profile.as_deref().filter(|_| cmd == "host").and_then(|p| crate::discovery::advertise(p, p, port));
             let url = if cmd == "host" {
                 let p = pass.clone();
                 std::thread::spawn(move || {
                     let rt = tokio::runtime::Runtime::new().unwrap();
-                    if let Err(e) = rt.block_on(server::run(([127, 0, 0, 1], port).into(), p)) {
+                    let ip = if public { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
+                    if let Err(e) = rt.block_on(server::run((ip, port).into(), p)) {
                         eprintln!("[server] {e}");
                         std::process::exit(1);
                     }
