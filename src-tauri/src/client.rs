@@ -88,17 +88,20 @@ pub fn normalize_url(s: &str) -> String {
 }
 
 /// A room name (`han` or `han.workify.connext`) is looked up on this network each try;
-/// anything else is an address.
+/// anything else is an address. A name can answer on several IPs: the first that takes a
+/// connection wins.
 async fn resolve(addr: &str) -> Result<String> {
     let Some(profile) = crate::discovery::profile_of(addr) else {
         return Ok(normalize_url(addr));
     };
     let p = profile.clone();
     let found = tokio::task::spawn_blocking(move || crate::discovery::find(&p, Duration::from_secs(4))).await?;
-    match found {
-        Some(a) => Ok(format!("ws://{a}")),
-        None => Err(anyhow!("{profile} isn't on this network right now")),
+    for a in &found {
+        if tokio::time::timeout(Duration::from_millis(1500), tokio::net::TcpStream::connect(a)).await.is_ok_and(|r| r.is_ok()) {
+            return Ok(format!("ws://{a}"));
+        }
     }
+    Err(anyhow!("{profile} isn't on this network right now"))
 }
 
 /// Is the room at `addr` up? Its name and head count, without joining it.

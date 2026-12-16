@@ -74,10 +74,10 @@ mod tests {
         s.iter().map(|x| (*x as f64).powi(2)).sum::<f64>()
     }
 
-    /// The speakers play noise; the mic hears it 40 ms later at half volume.
-    /// After a few seconds of learning, almost none of it should get through.
-    #[test]
-    fn removes_speaker_sound_from_the_mic() {
+    /// Speakers play noise; the mic hears it 40 ms later at half volume. Returns the
+    /// reduction in dB after learning. With `reference` off, the canceller is told nothing
+    /// about the speakers, so any reduction comes from noise suppression alone.
+    fn reduction(reference: bool) -> f64 {
         let mut aec = Aec::new();
         let mut seed = 0x1234_5678u32;
         let mut noise = || {
@@ -88,14 +88,16 @@ mod tests {
         };
         let delay = 40 * 48; // samples per channel
         let mut history: Vec<f32> = vec![0.0; delay];
+        let silence = vec![0.0f32; BLOCK_STEREO];
         let (mut e_in, mut e_out) = (0.0, 0.0);
         for block in 0..600 {
-            // 6 s
+            // 6 s; speech-like bursts so noise suppression can't treat it as steady background
+            let on = (block / 25) % 2 == 0;
             let far: Vec<f32> = (0..BLOCK).flat_map(|_| {
-                let v = noise();
+                let v = if on { noise() } else { noise() * 0.02 };
                 [v, v]
             }).collect();
-            aec.render(&far);
+            aec.render(if reference { &far } else { &silence });
             history.extend(far.iter().step_by(2));
             let mut mic: Vec<f32> = history.drain(..BLOCK).flat_map(|v| [v * 0.5, v * 0.5]).collect();
             let before = energy(&mic);
@@ -105,7 +107,31 @@ mod tests {
                 e_out += energy(&mic);
             }
         }
-        let db = 10.0 * (e_out / e_in).log10();
-        assert!(db < -15.0, "echo only reduced by {db:.1} dB");
+        10.0 * (e_out / e_in).log10()
+    }
+
+    #[test]
+    fn removes_speaker_sound_from_the_mic() {
+        let with = reduction(true);
+        let without = reduction(false);
+        eprintln!("with reference {with:.1} dB, without {without:.1} dB");
+        assert!(with < -15.0, "echo only reduced by {with:.1} dB");
+        assert!(with < without - 10.0, "the reference adds little: {with:.1} vs {without:.1} dB");
+    }
+
+    /// Must keep up in real time even in a debug build (`npm run tauri dev`).
+    #[test]
+    fn keeps_up_in_real_time() {
+        let mut aec = Aec::new();
+        let mut buf: Vec<f32> = (0..BLOCK_STEREO).map(|i| ((i as f32) * 0.01).sin() * 0.3).collect();
+        let far = buf.clone();
+        let t = std::time::Instant::now();
+        for _ in 0..200 {
+            aec.render(&far);
+            aec.capture(&mut buf);
+        }
+        let per_block = t.elapsed().as_secs_f64() * 1000.0 / 200.0;
+        eprintln!("{per_block:.2} ms per 10 ms block");
+        assert!(per_block < 3.0, "{per_block:.2} ms per 10 ms block is too slow");
     }
 }

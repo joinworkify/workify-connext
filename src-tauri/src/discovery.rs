@@ -39,7 +39,7 @@ pub fn slug(s: &str) -> String {
 }
 
 struct Found {
-    addr: SocketAddr,
+    addrs: Vec<SocketAddr>, // best first: on one of our own subnets
     seen: Instant,
 }
 
@@ -60,10 +60,13 @@ fn disc() -> Option<&'static Disc> {
                 match ev {
                     ServiceEvent::ServiceResolved(info) => {
                         let name = mdns_sd::instance_name_unescaped(info.get_fullname()).to_ascii_lowercase();
-                        let ip = info.get_addresses_v4().into_iter().min_by_key(|ip| !ip.is_private());
-                        if let Some(ip) = ip {
-                            let addr = SocketAddr::new(IpAddr::V4(ip), info.get_port());
-                            d.found.lock().insert(name, Found { addr, seen: Instant::now() });
+                        let mut ips: Vec<_> = info.get_addresses_v4().into_iter().collect();
+                        // a host also has VM and VPN adapters; one on our own subnet is the one we can reach
+                        let mine = own_v4();
+                        ips.sort_by_key(|ip| (!mine.iter().any(|(m, mask)| same_net(*m, *ip, *mask)), !ip.is_private(), ip.octets()));
+                        let addrs: Vec<_> = ips.into_iter().map(|ip| SocketAddr::new(IpAddr::V4(ip), info.get_port())).collect();
+                        if !addrs.is_empty() {
+                            d.found.lock().insert(name, Found { addrs, seen: Instant::now() });
                         }
                     }
                     ServiceEvent::ServiceRemoved(_, full) => {
@@ -79,19 +82,35 @@ fn disc() -> Option<&'static Disc> {
     .as_ref()
 }
 
-/// Where `profile` is right now, waiting up to `wait` for it to answer.
-pub fn find(profile: &str, wait: Duration) -> Option<SocketAddr> {
-    let d = disc()?;
+fn own_v4() -> Vec<(std::net::Ipv4Addr, std::net::Ipv4Addr)> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(v) if !v.ip.is_loopback() => Some((v.ip, v.netmask)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn same_net(a: std::net::Ipv4Addr, b: std::net::Ipv4Addr, mask: std::net::Ipv4Addr) -> bool {
+    let m = u32::from(mask);
+    m != 0 && u32::from(a) & m == u32::from(b) & m
+}
+
+/// Every address `profile` answers on right now, best first, waiting up to `wait` for it.
+pub fn find(profile: &str, wait: Duration) -> Vec<SocketAddr> {
+    let Some(d) = disc() else { return Vec::new() };
     let until = Instant::now() + wait;
     loop {
         if let Some(f) = d.found.lock().get(profile) {
             // mDNS records last 75 min; a host that vanished without saying so is re-checked by connecting
             if f.seen.elapsed() < Duration::from_secs(4500) {
-                return Some(f.addr);
+                return f.addrs.clone();
             }
         }
         if Instant::now() >= until {
-            return None;
+            return Vec::new();
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -138,10 +157,16 @@ pub fn local_ips() -> Vec<IpAddr> {
         .map(|i| i.ip())
         .filter(|ip| matches!(ip, IpAddr::V4(v4) if !v4.is_link_local()))
         .collect();
+    // the address with the default route (the real Wi-Fi/Ethernet) first; no packet is sent
+    let main = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|u| u.connect("1.1.1.1:80").and_then(|_| u.local_addr()))
+        .map(|a| a.ip())
+        .ok();
     v.sort_by_key(|ip| match ip {
-        IpAddr::V4(v4) if v4.octets()[0] == 192 => 0, // home networks first
-        IpAddr::V4(v4) if v4.is_private() => 1,
-        _ => 2, // Tailscale (100.x) and public
+        _ if Some(*ip) == main => 0,
+        IpAddr::V4(v4) if v4.octets()[0] == 100 => 1, // Tailscale
+        IpAddr::V4(v4) if v4.is_private() => 2,       // other adapters, often VMs
+        _ => 3,
     });
     v.dedup();
     v

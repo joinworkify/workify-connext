@@ -44,3 +44,11 @@ strip = "none" # macOS 27's strip writes mis-aligned LINKEDIT; strip in CI/packa
 
 [profile.release.build-override]
 strip = "none"
+
+# DSP must keep up in real time even in `tauri dev`
+[profile.dev.package.sonora]
+opt-level = 3
+[profile.dev.package.sonora-aec3]
+opt-level = 3
+[profile.dev.package."*"]
+opt-level = 2
