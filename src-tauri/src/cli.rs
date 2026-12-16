@@ -29,7 +29,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
             let pass = opt("--password").ok_or_else(|| anyhow!("--password required"))?;
             let rt = tokio::runtime::Runtime::new()?;
             let l = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", port)))?;
-            rt.block_on(server::serve(l, pass, opt("--admin"), std::future::pending()))
+            rt.block_on(server::serve(l, pass, opt("--admin"), opt("--name").unwrap_or_default(), std::future::pending()))
         }
         Some(cmd @ ("host" | "join")) => {
             let pass = opt("--password").ok_or_else(|| anyhow!("--password required"))?;

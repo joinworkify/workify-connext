@@ -1,6 +1,8 @@
+mod aec;
 mod audio;
 mod cli;
 mod client;
+mod discovery;
 mod protocol;
 mod server;
 mod syscap;
@@ -27,6 +29,24 @@ pub struct Settings {
     pub system: bool,
     pub bitrate: i32,
     pub theme: String,
+    /// This computer's room name on the network: `<profile>.workify.connext`.
+    pub profile: String,
+    /// Let other computers connect straight to this one (LAN, Tailscale, port forwarding).
+    pub direct: bool,
+    /// Start hosting as soon as the app opens.
+    pub host_on_open: bool,
+    pub saved: Vec<SavedRoom>,
+}
+
+/// A room you've joined before, kept on the Join page.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct SavedRoom {
+    pub address: String,
+    pub password: String,
+    pub label: String,
+    /// Join by itself whenever the room is up and you're not in another one.
+    pub auto: bool,
 }
 
 impl Default for Settings {
@@ -43,6 +63,10 @@ impl Default for Settings {
             system: false,
             bitrate: 128_000,
             theme: "system".into(),
+            profile: String::new(), // filled from the name on first read
+            direct: true,
+            host_on_open: false,
+            saved: Vec::new(),
         }
     }
 }
@@ -62,6 +86,8 @@ struct Session {
     server_stop: Option<tokio::sync::oneshot::Sender<()>>,
     hosting: bool,
     tunnel: Option<tunnel::Tunnel>,
+    _advert: Option<discovery::Advert>,
+    direct: Vec<String>,
 }
 
 #[derive(Default)]
@@ -75,16 +101,22 @@ struct Live {
     status: client::Status,
     hosting: bool,
     tunnel: Option<tunnel::Info>,
+    /// Addresses others can type to reach this room directly (hosting only).
+    direct: Vec<String>,
     muted: bool,
     deafened: bool,
 }
 
 #[tauri::command]
 fn settings() -> Settings {
-    settings_path()
+    let mut s: Settings = settings_path()
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if s.profile.trim().is_empty() {
+        s.profile = discovery::slug(&s.name);
+    }
+    s
 }
 
 #[tauri::command]
@@ -119,16 +151,19 @@ fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> 
     let mut server_stop = None;
     let admin = host.then(host_key);
     let url = if host {
-        let std_listener = std::net::TcpListener::bind(("127.0.0.1", s.port))
+        // 0.0.0.0 lets other computers connect by IP or room name; loopback is enough for the tunnel
+        let ip = if s.direct { "0.0.0.0" } else { "127.0.0.1" };
+        let std_listener = std::net::TcpListener::bind((ip, s.port))
             .map_err(|e| format!("Port {} can't be used: {e}", s.port))?;
         std_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let (p, key) = (pass.clone(), admin.clone());
+        let room = s.name.trim().to_string();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
             rt.block_on(async move {
                 let l = tokio::net::TcpListener::from_std(std_listener).unwrap();
-                let _ = server::serve(l, p, key, async {
+                let _ = server::serve(l, p, key, room, async {
                     let _ = rx.await;
                 })
                 .await;
@@ -156,7 +191,14 @@ fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> 
         admin,
     });
     let tunnel = if host { tunnel::start(s.port) } else { None };
-    *slot = Some(Session { client, server_stop, hosting: host, tunnel });
+    let profile = if s.profile.trim().is_empty() { discovery::slug(&s.name) } else { discovery::slug(&s.profile) };
+    let (advert, direct) = if host && s.direct {
+        let ips = discovery::local_ips().iter().map(|ip| format!("{ip}:{}", s.port)).collect();
+        (discovery::advertise(&profile, s.name.trim(), s.port), ips)
+    } else {
+        (None, Vec::new())
+    };
+    *slot = Some(Session { client, server_stop, hosting: host, tunnel, _advert: advert, direct });
     Ok(())
 }
 
@@ -181,6 +223,7 @@ fn live(state: State<AppState>) -> Option<Live> {
         status: s.client.status.lock().clone(),
         hosting: s.hosting,
         tunnel: s.tunnel.as_ref().map(|t| t.info.lock().clone()),
+        direct: s.direct.clone(),
         muted: s.client.muted.load(Relaxed),
         deafened: s.client.deafened.load(Relaxed),
     })
@@ -215,6 +258,31 @@ fn host_mute(id: u16, muted: bool, state: State<AppState>) {
     }
 }
 
+#[derive(Serialize)]
+struct RoomUp {
+    room: String,
+    people: usize,
+}
+
+/// Is a saved room up right now? Asks without joining it.
+#[tauri::command]
+async fn probe(address: String) -> Result<RoomUp, String> {
+    client::probe(&address).await.map(|(room, people)| RoomUp { room, people }).map_err(|e| e.to_string())
+}
+
+/// Open the app when you log in, so your room is up whenever the computer is.
+#[tauri::command]
+fn login_item(app: tauri::AppHandle, on: Option<bool>) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let l = app.autolaunch();
+    match on {
+        Some(true) => l.enable().map_err(|e| e.to_string())?,
+        Some(false) => l.disable().map_err(|e| e.to_string())?,
+        None => {}
+    }
+    l.is_enabled().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn set_flags(muted: bool, deafened: bool, state: State<AppState>) {
     if let Some(s) = state.session.lock().as_ref() {
@@ -237,8 +305,9 @@ pub fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![settings, save_settings, devices, start, stop, live, set_flags, kick, host_mute])
+        .invoke_handler(tauri::generate_handler![settings, save_settings, devices, start, stop, live, set_flags, kick, host_mute, probe, login_item])
         .run(tauri::generate_context!())
         .expect("failed to start Workify Connext");
 }

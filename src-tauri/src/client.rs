@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -37,6 +37,7 @@ pub struct Status {
     pub my_level: f32,
     pub error: Option<String>,
     pub admin: bool, // this client may remove and mute people
+    pub waiting: bool, // lost the host; trying again until it's back
 }
 
 pub struct Handle {
@@ -74,11 +75,59 @@ pub fn normalize_url(s: &str) -> String {
         format!("ws://{r}")
     } else if s.starts_with("ws://") || s.starts_with("wss://") {
         s.to_string()
+    } else if let Ok(ip) = s.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        // a bare IP: a direct connection to the default port
+        format!("ws://{}", std::net::SocketAddr::new(ip, DEFAULT_PORT))
+    } else if s.ends_with(".local") {
+        format!("ws://{s}:{DEFAULT_PORT}")
     } else if s.contains(':') {
-        format!("ws://{s}") // host:port (playit) -> plain
+        format!("ws://{s}") // host:port or [v6]:port -> plain
     } else {
         format!("wss://{s}") // bare domain (kiri share / cloudflare) -> TLS on 443
     }
+}
+
+/// A room name (`han` or `han.workify.connext`) is looked up on this network each try;
+/// anything else is an address.
+async fn resolve(addr: &str) -> Result<String> {
+    let Some(profile) = crate::discovery::profile_of(addr) else {
+        return Ok(normalize_url(addr));
+    };
+    let p = profile.clone();
+    let found = tokio::task::spawn_blocking(move || crate::discovery::find(&p, Duration::from_secs(4))).await?;
+    match found {
+        Some(a) => Ok(format!("ws://{a}")),
+        None => Err(anyhow!("{profile} isn't on this network right now")),
+    }
+}
+
+/// Is the room at `addr` up? Its name and head count, without joining it.
+/// An older host just closes the link, which still counts as up (name unknown).
+pub async fn probe(addr: &str) -> Result<(String, usize)> {
+    let url = resolve(addr).await?;
+    let attempt = async {
+        let (mut ws, _) = tokio_tungstenite::connect_async_with_config(url.as_str(), None, true).await?;
+        ws.send(Message::Text(serde_json::to_string(&Ctl::Probe)?.into())).await?;
+        while let Some(m) = ws.next().await {
+            match m {
+                Ok(Message::Text(t)) => {
+                    if let Ok(Ctl::Info { room, people }) = serde_json::from_str(&t) {
+                        return Ok((room, people));
+                    }
+                }
+                Ok(Message::Close(_)) | Err(_) => break,
+                _ => {}
+            }
+        }
+        Ok((String::new(), 0))
+    };
+    let r = tokio::time::timeout(Duration::from_secs(5), attempt).await.map_err(|_| anyhow!("timed out"))?;
+    if r.is_err() {
+        if let Some(p) = crate::discovery::profile_of(addr) {
+            crate::discovery::forget(&p);
+        }
+    }
+    r
 }
 
 pub fn start(cfg: Config) -> Handle {
@@ -95,13 +144,14 @@ pub fn start(cfg: Config) -> Handle {
     // audio devices live on their own thread (cpal streams aren't Send everywhere)
     let mic_fifo = Fifo::new(SAMPLE_RATE as usize);
     let sys_fifo = Fifo::new(SAMPLE_RATE as usize);
+    let far_fifo = Fifo::new(crate::aec::BLOCK_STEREO * 30); // what the speakers played, for echo cancelling
     {
         let (cfg, stop, status, mixer, deafened) =
             (cfg.clone(), stop.clone(), status.clone(), mixer.clone(), deafened.clone());
-        let (mic_fifo, sys_fifo) = (mic_fifo.clone(), sys_fifo.clone());
+        let (mic_fifo, sys_fifo, far_fifo) = (mic_fifo.clone(), sys_fifo.clone(), far_fifo.clone());
         threads.push(std::thread::spawn(move || {
             let err = |s: &Arc<Mutex<Status>>, m: String| s.lock().error = Some(m);
-            let _out = audio::start_output(cfg.output_device.as_deref(), mixer, deafened)
+            let _out = audio::start_output(cfg.output_device.as_deref(), mixer, deafened, far_fifo)
                 .map_err(|e| err(&status, format!("Speaker: {e}")))
                 .ok();
             let _mic = if cfg.mic {
@@ -152,11 +202,15 @@ pub fn start(cfg: Config) -> Handle {
                 (sys_fifo, None)
             };
             let mut silent = 0u32; // 20 ms frames of exact silence from the mic
+            let mut aec = cfg.mic.then(crate::aec::Aec::new);
+            let mut far = vec![0f32; crate::aec::BLOCK_STEREO];
+            let mut sys_ready = false;
             while !stop.load(Relaxed) {
                 if primary.len() < FRAME_SAMPLES {
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
                 }
+                primary.trim_to(FRAME_SAMPLES * 5); // if we fell behind, don't carry the delay
                 primary.pop_into(&mut a);
                 // macOS hands a denied app pure digital silence; a real mic always has some noise
                 if cfg.mic {
@@ -168,10 +222,25 @@ pub fn start(cfg: Config) -> Handle {
                         status.lock().error = Some(MIC_SILENT.into());
                     }
                 }
+                // take out what the speakers put into the mic, before computer sound is added
+                if let Some(aec) = &mut aec {
+                    while far_fifo.len() >= far.len() {
+                        far_fifo.pop_into(&mut far);
+                        aec.render(&far);
+                    }
+                    for half in a.chunks_exact_mut(crate::aec::BLOCK_STEREO) {
+                        aec.capture(half);
+                    }
+                }
                 if let Some(s) = &secondary {
-                    s.pop_into(&mut b);
-                    for (x, y) in a.iter_mut().zip(&b) {
-                        *x = (*x + y).clamp(-1.0, 1.0);
+                    // its clock differs from the mic's: keep a little in hand, never a growing backlog
+                    s.trim_to(FRAME_SAMPLES * 4);
+                    sys_ready = if sys_ready { s.len() >= FRAME_SAMPLES } else { s.len() >= FRAME_SAMPLES * 2 };
+                    if sys_ready {
+                        s.pop_into(&mut b);
+                        for (x, y) in a.iter_mut().zip(&b) {
+                            *x = (*x + y).clamp(-1.0, 1.0);
+                        }
                     }
                 }
                 if muted.load(Relaxed) {
@@ -208,13 +277,24 @@ async fn net_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<Ctl>,
     my_level: Arc<AtomicU32>,
 ) {
-    let url = normalize_url(&cfg.url);
     let mut tries = 0u32;
     while !stop.load(Relaxed) {
-        status.lock().state = if tries == 0 { format!("Connecting to {url}…") } else { "Reconnecting…".into() };
-        match session(&cfg, &url, &status, &stop, &mixer, &mut pkt_rx, &mut cmd_rx, &my_level).await {
+        {
+            let mut s = status.lock();
+            if !s.waiting {
+                s.state = if tries == 0 { format!("Connecting to {}…", cfg.url.trim()) } else { "Reconnecting…".into() };
+            }
+        }
+        let r = match resolve(&cfg.url).await {
+            Ok(url) => session(&cfg, &url, &status, &stop, &mixer, &mut pkt_rx, &mut cmd_rx, &my_level).await,
+            Err(e) => Err(e),
+        };
+        match r {
             Ok(()) => break,
             Err(e) => {
+                if let Some(p) = crate::discovery::profile_of(&cfg.url) {
+                    crate::discovery::forget(&p); // look it up afresh next time; its IP may have changed
+                }
                 let mut s = status.lock();
                 s.connected = false;
                 s.peers.clear();
@@ -225,7 +305,11 @@ async fn net_loop(
                     s.error = Some(s.state.clone());
                     return;
                 }
-                s.state = format!("Disconnected: {e}");
+                // the host is gone (asleep, closed, offline): drop out of the room and keep looking
+                s.waiting = true;
+                s.levels.clear();
+                eprintln!("[client] lost the room: {e}");
+                s.state = "The host is offline. You'll rejoin when it's back.".into();
             }
         }
         tries += 1;
@@ -248,7 +332,7 @@ async fn session(
     cmd_rx: &mut mpsc::UnboundedReceiver<Ctl>,
     my_level: &Arc<AtomicU32>,
 ) -> Result<()> {
-    let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url))
+    let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async_with_config(url, None, true))
         .await
         .map_err(|_| anyhow!("timed out"))??;
     let (mut tx, mut rx) = ws.split();
@@ -260,6 +344,8 @@ async fn session(
     let mut decoders: HashMap<u16, opus::Decoder> = HashMap::new();
     let mut pcm = vec![0f32; 5760 * 2];
     let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let mut ping = tokio::time::interval(Duration::from_secs(3));
+    let mut heard = Instant::now(); // a silent link for this long means the host is gone
     loop {
         if stop.load(Relaxed) {
             let _ = tx.send(Message::Close(None)).await;
@@ -274,6 +360,7 @@ async fn session(
             }
             m = rx.next() => {
                 let m = m.ok_or_else(|| anyhow!("closed"))??;
+                heard = Instant::now();
                 match m {
                     Message::Binary(b) if b.len() > 2 => {
                         let id = u16::from_be_bytes([b[0], b[1]]);
@@ -291,6 +378,7 @@ async fn session(
                             s.my_id = id;
                             s.admin = admin;
                             s.error = None;
+                            s.waiting = false;
                             s.state = "Connected".into();
                         }
                         Ok(Ctl::Peers { peers }) => {
@@ -306,7 +394,13 @@ async fn session(
                     _ => {}
                 }
             }
+            _ = ping.tick() => {
+                tx.send(Message::Ping(Vec::new().into())).await?; // every host answers, old or new
+            }
             _ = tick.tick() => {
+                if heard.elapsed() > Duration::from_secs(8) {
+                    return Err(anyhow!("stopped answering"));
+                }
                 let mut s = status.lock();
                 s.levels = mixer.take_levels();
                 s.my_level = f32::from_bits(my_level.swap(0, Relaxed));

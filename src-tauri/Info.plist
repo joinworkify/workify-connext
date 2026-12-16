@@ -6,5 +6,11 @@
   <string>Workify Connext sends your microphone to the room you join.</string>
   <key>NSAudioCaptureUsageDescription</key>
   <string>Workify Connext can send your computer's sound to the room.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Workify Connext finds rooms by name and lets people on your network join yours.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_wconnext._tcp</string>
+  </array>
 </dict>
 </plist>

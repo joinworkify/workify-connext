@@ -24,6 +24,10 @@ pub enum Ctl {
     Kick { id: u16 },
     /// Host only: stop (or restart) forwarding someone's audio to everyone.
     Mute { id: u16, muted: bool },
+    /// Instead of Hello: "is this room up?" without joining it. Answered with Info, then closed.
+    /// Hosts older than this close the link without answering, which still means "up".
+    Probe,
+    Info { room: String, people: usize },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

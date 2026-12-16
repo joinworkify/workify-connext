@@ -41,6 +41,14 @@ impl Fifo {
     pub fn len(&self) -> usize {
         self.q.lock().len()
     }
+    /// Drop the oldest samples so at most `keep` remain (bounds delay when two clocks drift).
+    pub fn trim_to(&self, keep: usize) {
+        let mut q = self.q.lock();
+        if q.len() > keep {
+            let n = q.len() - keep;
+            q.drain(..n - n % CHANNELS);
+        }
+    }
 }
 
 /// Streaming linear-interpolation resampler for interleaved stereo.
@@ -151,32 +159,49 @@ where
 }
 
 /// Per-peer jitter buffers, mixed into one stereo stream for the speakers.
+///
+/// Each buffer aims for a target depth that adapts to the connection: an
+/// underrun raises it, a long quiet spell lowers it again. The sender's sound
+/// clock never runs at exactly our speed, so when a buffer sits above target
+/// we drop one sample frame per 10 ms block (0.2 %, inaudible) instead of
+/// letting delay build up, and only cut hard after a long stall.
 #[derive(Default)]
 pub struct Mixer {
     peers: Mutex<HashMap<u16, PeerBuf>>,
 }
 
-#[derive(Default)]
 struct PeerBuf {
     q: VecDeque<f32>,
     primed: bool,
     level: f32,
+    target: usize,     // samples to hold before playing / to aim for
+    calm_blocks: u32,  // mix calls since the last underrun
+    last: [f32; 2],    // last sample played, to fade from on underrun
 }
 
-const PRIME: usize = FRAME_SAMPLES * 3; // 60 ms before playback starts
-const KEEP: usize = FRAME_SAMPLES * 4; // trim to this after a burst
-const MAX_Q: usize = FRAME_SAMPLES * 12; // 240 ms: beyond this, we're lagging
+impl Default for PeerBuf {
+    fn default() -> Self {
+        Self { q: VecDeque::new(), primed: false, level: 0.0, target: START, calm_blocks: 0, last: [0.0; 2] }
+    }
+}
+
+const MS: usize = SAMPLE_RATE as usize / 1000 * CHANNELS; // samples per millisecond
+const MIN_TARGET: usize = 40 * MS;
+const START: usize = 60 * MS;
+const MAX_TARGET: usize = 240 * MS;
+const HARD_MAX: usize = 600 * MS; // after a stall, cut back to target in one go
+const CALM: u32 = 1000; // ~10 s of 10 ms blocks without an underrun
 
 impl Mixer {
     pub fn push(&self, id: u16, s: &[f32]) {
         let mut peers = self.peers.lock();
         let p = peers.entry(id).or_default();
         p.q.extend(s.iter().copied());
-        if p.q.len() > MAX_Q {
-            let n = p.q.len() - KEEP;
-            p.q.drain(..n); // TCP stalls arrive as bursts; catch up instead of drifting late
+        if p.q.len() > HARD_MAX {
+            let n = p.q.len() - p.target;
+            p.q.drain(..n - n % CHANNELS);
         }
-        if p.q.len() >= PRIME {
+        if !p.primed && p.q.len() >= p.target {
             p.primed = true;
         }
         p.level = p.level.max(peak(s));
@@ -194,17 +219,55 @@ impl Mixer {
             if !p.primed {
                 continue;
             }
-            let n = p.q.len().min(out.len());
-            for (o, s) in out.iter_mut().zip(p.q.drain(..n)) {
-                *o += s;
+            // running ahead of us: skip one sample frame this block
+            if p.q.len() > p.target + 2 * FRAME_SAMPLES && p.q.len() > out.len() + CHANNELS {
+                p.q.pop_front();
+                p.q.pop_front();
             }
+            let n = p.q.len().min(out.len());
+            let mut last = p.last;
+            for (i, (o, s)) in out.iter_mut().zip(p.q.drain(..n)).enumerate() {
+                *o += s;
+                last[i % CHANNELS] = s;
+            }
+            p.last = last;
             if n < out.len() {
-                p.primed = false; // underrun: rebuffer
+                // underrun: fade out over what's left instead of clicking, then rebuffer deeper
+                let rest = (out.len() - n) / CHANNELS;
+                for (k, f) in out[n..].chunks_exact_mut(2).enumerate() {
+                    let g = 1.0 - (k + 1) as f32 / rest.min(96).max(1) as f32;
+                    if g <= 0.0 {
+                        break;
+                    }
+                    f[0] += p.last[0] * g;
+                    f[1] += p.last[1] * g;
+                }
+                p.primed = false;
+                p.target = (p.target + FRAME_SAMPLES).min(MAX_TARGET);
+                p.calm_blocks = 0;
+            } else {
+                p.calm_blocks += 1;
+                if p.calm_blocks >= CALM {
+                    p.calm_blocks = 0;
+                    p.target = p.target.saturating_sub(10 * MS).max(MIN_TARGET);
+                }
             }
         }
         for o in out.iter_mut() {
-            *o = o.clamp(-1.0, 1.0);
+            *o = soft_clip(*o);
         }
+    }
+}
+
+/// Leaves normal levels alone and rounds off peaks above 0.8 instead of hard clipping.
+fn soft_clip(x: f32) -> f32 {
+    const K: f32 = 0.8;
+    let a = x.abs();
+    if a <= K {
+        x
+    } else {
+        let over = (a - K) / (1.0 - K);
+        (K + (1.0 - K) * over.tanh()).copysign(x)
     }
 }
 
@@ -217,7 +280,8 @@ pub fn output_devices() -> Vec<String> {
 }
 
 /// Play the room on `name` (e.g. a loopback device that other apps record from), or the default speakers.
-pub fn start_output(name: Option<&str>, mixer: Arc<Mixer>, deaf: Arc<AtomicBool>) -> Result<cpal::Stream> {
+/// Everything played also goes to `far`, so the echo canceller knows what the mic might hear.
+pub fn start_output(name: Option<&str>, mixer: Arc<Mixer>, deaf: Arc<AtomicBool>, far: Arc<Fifo>) -> Result<cpal::Stream> {
     let host = cpal::default_host();
     let mut dev = None;
     if let Some(name) = name {
@@ -236,21 +300,21 @@ pub fn start_output(name: Option<&str>, mixer: Arc<Mixer>, deaf: Arc<AtomicBool>
     let fmt = cfg.sample_format();
     let sc: cpal::StreamConfig = cfg.into();
     match fmt {
-        SampleFormat::F32 => build_out::<f32>(&dev, sc, mixer, deaf),
-        SampleFormat::I16 => build_out::<i16>(&dev, sc, mixer, deaf),
-        SampleFormat::I32 => build_out::<i32>(&dev, sc, mixer, deaf),
-        SampleFormat::U16 => build_out::<u16>(&dev, sc, mixer, deaf),
+        SampleFormat::F32 => build_out::<f32>(&dev, sc, mixer, deaf, far),
+        SampleFormat::I16 => build_out::<i16>(&dev, sc, mixer, deaf, far),
+        SampleFormat::I32 => build_out::<i32>(&dev, sc, mixer, deaf, far),
+        SampleFormat::U16 => build_out::<u16>(&dev, sc, mixer, deaf, far),
         f => Err(anyhow!("unsupported speaker format {f:?}")),
     }
 }
 
-fn build_out<T>(dev: &cpal::Device, sc: cpal::StreamConfig, mixer: Arc<Mixer>, deaf: Arc<AtomicBool>) -> Result<cpal::Stream>
+fn build_out<T>(dev: &cpal::Device, sc: cpal::StreamConfig, mixer: Arc<Mixer>, deaf: Arc<AtomicBool>, far: Arc<Fifo>) -> Result<cpal::Stream>
 where
     T: SizedSample + FromSample<f32>,
 {
     let ch = sc.channels as usize;
     let mut rs = Resampler::new(SAMPLE_RATE, sc.sample_rate);
-    let mut block = vec![0.0f32; 480 * 2]; // 10 ms at 48 kHz
+    let mut block = vec![0.0f32; crate::aec::BLOCK_STEREO]; // 10 ms at 48 kHz
     let mut ready: VecDeque<f32> = VecDeque::new();
     let mut tmp = Vec::new();
     let stream = dev.build_output_stream(
@@ -262,6 +326,7 @@ where
                 if deaf.load(Relaxed) {
                     block.fill(0.0);
                 }
+                far.push(&block);
                 tmp.clear();
                 rs.process(&block, &mut tmp);
                 ready.extend(tmp.iter().copied());

@@ -23,12 +23,13 @@ struct State {
     next_id: Mutex<u16>,
     password: String,
     admin: Option<String>,
+    room: String,
 }
 
 pub async fn run(addr: SocketAddr, password: String) -> Result<()> {
     let listener = TcpListener::bind(addr).await?;
     eprintln!("[server] listening on {addr}");
-    serve(listener, password, None, std::future::pending()).await
+    serve(listener, password, None, String::new(), std::future::pending()).await
 }
 
 /// Serve on an already-bound listener until `shutdown` resolves.
@@ -36,9 +37,10 @@ pub async fn serve(
     listener: TcpListener,
     password: String,
     admin: Option<String>,
+    room: String,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
-    let state = Arc::new(State { peers: Mutex::default(), next_id: Mutex::new(0), password, admin });
+    let state = Arc::new(State { peers: Mutex::default(), next_id: Mutex::new(0), password, admin, room });
     tokio::pin!(shutdown);
     loop {
         let (stream, remote) = tokio::select! {
@@ -93,6 +95,12 @@ async fn handle(stream: tokio::net::TcpStream, state: Arc<State>) -> Result<()> 
                 sink.send(ctl(&Ctl::Error { msg: "wrong password".into() })).await?;
                 return Ok(());
             }
+            Ok(Ctl::Probe) => {
+                let people = state.peers.lock().len();
+                sink.send(ctl(&Ctl::Info { room: state.room.clone(), people })).await?;
+                let _ = sink.send(Message::Close(None)).await;
+                return Ok(());
+            }
             _ => return Ok(()),
         },
         _ => return Ok(()),
@@ -111,10 +119,10 @@ async fn handle(stream: tokio::net::TcpStream, state: Arc<State>) -> Result<()> 
     eprintln!("[server] + {id} {name}{}", if host { " (host)" } else { "" });
     broadcast_peers(&state);
 
-    // writer: queued messages + keepalive pings (tunnels drop idle links).
+    // writer: queued messages + keepalive pings (tunnels drop idle links; clients use them to notice we're gone).
     // Ends when this peer leaves the map (its sender is dropped), after flushing.
     let writer = tokio::spawn(async move {
-        let mut ping = tokio::time::interval(Duration::from_secs(15));
+        let mut ping = tokio::time::interval(Duration::from_secs(3));
         loop {
             tokio::select! {
                 m = out_rx.recv() => match m {
@@ -128,11 +136,12 @@ async fn handle(stream: tokio::net::TcpStream, state: Arc<State>) -> Result<()> 
     });
 
     loop {
+        // every client answers our pings, so 10 s of nothing means it's gone (asleep, offline)
         let msg = tokio::select! {
-            m = rx_ws.next() => m,
+            m = tokio::time::timeout(Duration::from_secs(10), rx_ws.next()) => m,
             _ = kick.notified() => break,
         };
-        let Some(msg) = msg else { break };
+        let Ok(Some(msg)) = msg else { break };
         match msg {
             Ok(Message::Binary(b)) if !b.is_empty() && b.len() <= MAX_PACKET => {
                 let peers = state.peers.lock();
@@ -210,7 +219,7 @@ mod tests {
     async fn host_can_mute_and_remove() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
-        tokio::spawn(serve(l, "pw".into(), Some("key".into()), std::future::pending()));
+        tokio::spawn(serve(l, "pw".into(), Some("key".into()), "Han".into(), std::future::pending()));
 
         let mut host = join(port, "host", Some("key")).await;
         let w = next_where(&mut host, 2000, |m| matches!(text(m), Some(Ctl::Welcome { .. }))).await.unwrap();
@@ -253,5 +262,17 @@ mod tests {
         assert!(closed.is_ok(), "guest connection closes");
         let p = next_where(&mut host, 2000, |m| matches!(text(m), Some(Ctl::Peers { peers }) if peers.len() == 1)).await;
         assert!(p.is_some(), "host sees the room without the guest");
+    }
+
+    #[tokio::test]
+    async fn probe_answers_without_joining() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(serve(l, "pw".into(), None, "Han".into(), std::future::pending()));
+        let mut a = join(port, "a", None).await;
+        next_where(&mut a, 2000, |m| matches!(text(m), Some(Ctl::Welcome { .. }))).await.unwrap();
+        assert_eq!(crate::client::probe(&format!("127.0.0.1:{port}")).await.unwrap(), ("Han".to_string(), 1));
+        // the probe never showed up as a person
+        assert!(next_where(&mut a, 500, |m| matches!(text(m), Some(Ctl::Peers { peers }) if peers.len() != 1)).await.is_none());
     }
 }
