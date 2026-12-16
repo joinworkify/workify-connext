@@ -7,8 +7,8 @@ use std::time::Duration;
 const USAGE: &str = "workify-connext — live two-way audio
 
   workify-connext                      open the app window
-  workify-connext host  [--port N] --password P [--name N] [--profile NAME] [--no-mic] [--system]
-  workify-connext join  ADDRESS|NAME --password P [--name N] [--no-mic] [--system]
+  workify-connext host  [--port N] --password P [--name N] [--profile NAME] [--relay R] [--no-mic] [--system]
+  workify-connext join  ADDRESS|NAME --password P [--relay R] [--name N] [--no-mic] [--system]
   workify-connext server [--port N] --password P      relay only, no audio
   workify-connext devices                              list microphones";
 
@@ -37,6 +37,10 @@ pub fn run(args: Vec<String>) -> Result<()> {
             let profile = opt("--profile");
             let public = profile.is_some();
             let _advert = profile.as_deref().filter(|_| cmd == "host").and_then(|p| crate::discovery::advertise(p, p, port));
+            let _link = match (cmd, profile.as_deref(), opt("--relay").as_deref().and_then(crate::relay_link::parse)) {
+                ("host", Some(p), Some(r)) => Some(crate::relay_link::start(r, p.into(), opt("--relay-key").unwrap_or_else(|| format!("cli-{p}-key-0000")), port)),
+                _ => None,
+            };
             let url = if cmd == "host" {
                 let p = pass.clone();
                 std::thread::spawn(move || {
@@ -62,6 +66,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 system: flag("--system"),
                 tone: opt("--tone").map(|t| t.parse()).transpose()?,
                 admin: None,
+                relay: opt("--relay"),
                 bitrate: opt("--bitrate").map(|b| b.parse()).transpose()?.unwrap_or(128_000),
             });
             if flag("--deaf") {

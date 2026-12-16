@@ -8,6 +8,7 @@ export type Settings = {
   address: string; port: number; name: string; password: string; host_password: string;
   mic: boolean; mic_device: string | null; output_device: string | null; system: boolean; bitrate: number; theme: string;
   profile: string; direct: boolean; host_on_open: boolean; saved: SavedRoom[];
+  relay: string; relay_key: string; upnp: boolean;
 };
 export type SavedRoom = { address: string; password: string; label: string; auto: boolean };
 export type RoomUp = { room: string; people: number };
@@ -17,7 +18,9 @@ export type Live = {
   state: string; connected: boolean; my_id: number; peers: Peer[];
   levels: Record<string, number>; my_level: number; error: string | null; admin: boolean; waiting: boolean;
   hosting: boolean; muted: boolean; deafened: boolean;
-  tunnel: { state: string; address: string | null } | null; direct: string[];
+  direct: string[];
+  internet: { state: string; address: string | null } | null;
+  relay: { state: string; online: boolean; url: string } | null;
 };
 
 export const api = {

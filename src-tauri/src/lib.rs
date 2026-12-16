@@ -5,8 +5,9 @@ mod client;
 mod discovery;
 mod protocol;
 mod server;
+mod relay_link;
 mod syscap;
-mod tunnel;
+mod upnp;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,12 @@ pub struct Settings {
     /// Start hosting as soon as the app opens.
     pub host_on_open: bool,
     pub saved: Vec<SavedRoom>,
+    /// Your own relay (see relay/), so room names work from anywhere. Empty: none.
+    pub relay: String,
+    /// Proves to the relay that this computer owns its room name. Made on first run.
+    pub relay_key: String,
+    /// Ask the router to open the port (UPnP) while hosting.
+    pub upnp: bool,
 }
 
 /// A room you've joined before, kept on the Join page.
@@ -67,6 +74,9 @@ impl Default for Settings {
             direct: true,
             host_on_open: false,
             saved: Vec::new(),
+            relay: option_env!("CONNEXT_RELAY").unwrap_or("").into(), // a relay baked in at build time
+            relay_key: String::new(),
+            upnp: true,
         }
     }
 }
@@ -85,7 +95,8 @@ struct Session {
     client: client::Handle,
     server_stop: Option<tokio::sync::oneshot::Sender<()>>,
     hosting: bool,
-    tunnel: Option<tunnel::Tunnel>,
+    upnp: Option<upnp::Mapping>,
+    relay: Option<(relay_link::Link, String)>, // the link and the room's URL on the relay
     _advert: Option<discovery::Advert>,
     direct: Vec<String>,
 }
@@ -100,11 +111,21 @@ struct Live {
     #[serde(flatten)]
     status: client::Status,
     hosting: bool,
-    tunnel: Option<tunnel::Info>,
+    /// Public IP:port opened on the router (hosting only).
+    internet: Option<upnp::Info>,
+    /// This room on your relay (hosting only).
+    relay: Option<RelayLive>,
     /// Addresses others can type to reach this room directly (hosting only).
     direct: Vec<String>,
     muted: bool,
     deafened: bool,
+}
+
+#[derive(Serialize)]
+struct RelayLive {
+    #[serde(flatten)]
+    info: relay_link::Info,
+    url: String,
 }
 
 #[tauri::command]
@@ -113,8 +134,17 @@ fn settings() -> Settings {
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    let mut changed = false;
     if s.profile.trim().is_empty() {
         s.profile = discovery::slug(&s.name);
+        changed = true;
+    }
+    if s.relay_key.len() < 32 {
+        s.relay_key = host_key();
+        changed = true;
+    }
+    if changed {
+        let _ = save_settings(s.clone()); // the relay key must stay the same from now on
     }
     s
 }
@@ -151,7 +181,7 @@ fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> 
     let mut server_stop = None;
     let admin = host.then(host_key);
     let url = if host {
-        // 0.0.0.0 lets other computers connect by IP or room name; loopback is enough for the tunnel
+        // 0.0.0.0 lets other computers connect by IP or room name; loopback only allows the relay link
         let ip = if s.direct { "0.0.0.0" } else { "127.0.0.1" };
         let std_listener = std::net::TcpListener::bind((ip, s.port))
             .map_err(|e| format!("Port {} can't be used: {e}", s.port))?;
@@ -189,8 +219,8 @@ fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> 
         tone: None,
         bitrate: s.bitrate,
         admin,
+        relay: Some(s.relay.clone()).filter(|r| !r.trim().is_empty()),
     });
-    let tunnel = if host { tunnel::start(s.port) } else { None };
     let profile = if s.profile.trim().is_empty() { discovery::slug(&s.name) } else { discovery::slug(&s.profile) };
     let (advert, direct) = if host && s.direct {
         let ips = discovery::local_ips().iter().map(|ip| format!("{ip}:{}", s.port)).collect();
@@ -198,12 +228,22 @@ fn start(host: bool, s: Settings, state: State<AppState>) -> Result<(), String> 
     } else {
         (None, Vec::new())
     };
-    *slot = Some(Session { client, server_stop, hosting: host, tunnel, _advert: advert, direct });
+    let upnp = (host && s.direct && s.upnp).then(|| upnp::start(s.port));
+    let relay = if host {
+        relay_link::parse(&s.relay).map(|r| {
+            let url = r.room_url(&profile);
+            (relay_link::start(r, profile.clone(), s.relay_key.clone(), s.port), url)
+        })
+    } else {
+        None
+    };
+    *slot = Some(Session { client, server_stop, hosting: host, upnp, relay, _advert: advert, direct });
     Ok(())
 }
 
 fn stop_session(sess: Session) {
-    drop(sess.tunnel);
+    drop(sess.relay);
+    drop(sess.upnp);
     sess.client.stop();
     if let Some(tx) = sess.server_stop {
         let _ = tx.send(());
@@ -222,7 +262,8 @@ fn live(state: State<AppState>) -> Option<Live> {
     state.session.lock().as_ref().map(|s| Live {
         status: s.client.status.lock().clone(),
         hosting: s.hosting,
-        tunnel: s.tunnel.as_ref().map(|t| t.info.lock().clone()),
+        internet: s.upnp.as_ref().map(|u| u.info.lock().clone()),
+        relay: s.relay.as_ref().map(|(l, url)| RelayLive { info: l.info.lock().clone(), url: url.clone() }),
         direct: s.direct.clone(),
         muted: s.client.muted.load(Relaxed),
         deafened: s.client.deafened.load(Relaxed),
@@ -267,7 +308,8 @@ struct RoomUp {
 /// Is a saved room up right now? Asks without joining it.
 #[tauri::command]
 async fn probe(address: String) -> Result<RoomUp, String> {
-    client::probe(&address).await.map(|(room, people)| RoomUp { room, people }).map_err(|e| e.to_string())
+    let relay = settings().relay;
+    client::probe(&address, Some(relay.as_str()).filter(|r| !r.trim().is_empty())).await.map(|(room, people)| RoomUp { room, people }).map_err(|e| e.to_string())
 }
 
 /// Open the app when you log in, so your room is up whenever the computer is.

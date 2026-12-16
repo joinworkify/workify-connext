@@ -34,6 +34,18 @@ function RemoveButton({ name, onRemove }: { name: string; onRemove: () => void }
   );
 }
 
+/** Who can reach this room, and how, in one or two sentences. */
+function invite(live: Live) {
+  const parts: string[] = [];
+  if (live.direct.length > 0) parts.push("On the same network, people join with the name or IP.");
+  if (live.relay?.online) parts.push("Anywhere else, the name works for people using the same relay, and the Anywhere address works for everyone.");
+  else if (live.relay) parts.push(`Relay: ${live.relay.state}`);
+  if (live.internet?.address) parts.push("Over the internet, the Internet address works too.");
+  else if (live.internet && !live.relay?.online) parts.push(live.internet.state);
+  if (!live.relay && !live.internet?.address) parts.push("To be reachable from the internet, set up your relay in Network.");
+  return parts.join(" ");
+}
+
 export function Room({ s, live, leave }: { s: Settings; live: Live; leave: () => void }) {
   const flags = (muted: boolean, deafened: boolean) => api.setFlags(muted, deafened);
   const meta = live.connected
@@ -96,19 +108,12 @@ export function Room({ s, live, leave }: { s: Settings; live: Live; leave: () =>
           <Card className="flex flex-col gap-3">
             <div>
               <h2 className="font-medium">Invite people</h2>
-              <p className="text-[13px] text-ink-3">
-                {live.direct.length > 0 && "On the same network, people join with the name or IP. "}
-                {live.tunnel?.address
-                  ? "Over the internet, send the address. It changes each time the room starts."
-                  : live.tunnel
-                    ? live.tunnel.state
-                    : "For the internet, install cloudflared (brew install cloudflared) to get a public address automatically."}
-              </p>
+              <p className="text-[13px] text-ink-3">{invite(live)}</p>
             </div>
-            {live.direct.length > 0 && <CopyLine label="Name" value={`${s.profile}${NAME_SUFFIX}`} />}
+            {(live.direct.length > 0 || live.relay) && <CopyLine label="Name" value={`${s.profile}${NAME_SUFFIX}`} />}
             {live.direct.map((a, i) => <CopyLine key={a} label={i === 0 ? "IP" : ""} value={a} />)}
-            {live.tunnel?.address && <CopyLine label="Address" value={live.tunnel.address} />}
-            {!live.tunnel && live.direct.length === 0 && <CopyLine label="Command" value={`kiri share ${s.port}`} />}
+            {live.internet?.address && <CopyLine label="Internet" value={live.internet.address} />}
+            {live.relay?.online && <CopyLine label="Anywhere" value={live.relay.url} />}
             <CopyLine label="Password" value={s.host_password} />
           </Card>
         )}

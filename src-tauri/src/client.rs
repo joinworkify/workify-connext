@@ -25,6 +25,7 @@ pub struct Config {
     pub tone: Option<f32>, // test source
     pub bitrate: i32,
     pub admin: Option<String>, // host key, when this app started the room
+    pub relay: Option<String>, // your relay, for room names that aren't on this network
 }
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -83,31 +84,36 @@ pub fn normalize_url(s: &str) -> String {
     } else if s.contains(':') {
         format!("ws://{s}") // host:port or [v6]:port -> plain
     } else {
-        format!("wss://{s}") // bare domain (kiri share / cloudflare) -> TLS on 443
+        format!("wss://{s}") // bare domain (a relay or proxy) -> TLS on 443
     }
 }
 
-/// A room name (`han` or `han.workify.connext`) is looked up on this network each try;
-/// anything else is an address. A name can answer on several IPs: the first that takes a
-/// connection wins.
-async fn resolve(addr: &str) -> Result<String> {
+/// A room name (`han` or `han.workify.connext`) is looked up on this network first,
+/// then on your relay; anything else is an address. A name can answer on several IPs:
+/// the first that takes a connection wins.
+async fn resolve(addr: &str, relay: Option<&str>) -> Result<String> {
     let Some(profile) = crate::discovery::profile_of(addr) else {
         return Ok(normalize_url(addr));
     };
+    let relay = relay.and_then(crate::relay_link::parse);
+    let wait = Duration::from_millis(if relay.is_some() { 1500 } else { 4000 });
     let p = profile.clone();
-    let found = tokio::task::spawn_blocking(move || crate::discovery::find(&p, Duration::from_secs(4))).await?;
+    let found = tokio::task::spawn_blocking(move || crate::discovery::find(&p, wait)).await?;
     for a in &found {
         if tokio::time::timeout(Duration::from_millis(1500), tokio::net::TcpStream::connect(a)).await.is_ok_and(|r| r.is_ok()) {
             return Ok(format!("ws://{a}"));
         }
     }
-    Err(anyhow!("{profile} isn't on this network right now"))
+    match relay {
+        Some(r) => Ok(r.room_url(&profile)),
+        None => Err(anyhow!("{profile} isn't on this network right now")),
+    }
 }
 
 /// Is the room at `addr` up? Its name and head count, without joining it.
 /// An older host just closes the link, which still counts as up (name unknown).
-pub async fn probe(addr: &str) -> Result<(String, usize)> {
-    let url = resolve(addr).await?;
+pub async fn probe(addr: &str, relay: Option<&str>) -> Result<(String, usize)> {
+    let url = resolve(addr, relay).await?;
     let attempt = async {
         let (mut ws, _) = tokio_tungstenite::connect_async_with_config(url.as_str(), None, true).await?;
         ws.send(Message::Text(serde_json::to_string(&Ctl::Probe)?.into())).await?;
@@ -288,7 +294,7 @@ async fn net_loop(
                 s.state = if tries == 0 { format!("Connecting to {}…", cfg.url.trim()) } else { "Reconnecting…".into() };
             }
         }
-        let r = match resolve(&cfg.url).await {
+        let r = match resolve(&cfg.url, cfg.relay.as_deref()).await {
             Ok(url) => session(&cfg, &url, &status, &stop, &mixer, &mut pkt_rx, &mut cmd_rx, &my_level).await,
             Err(e) => Err(e),
         };

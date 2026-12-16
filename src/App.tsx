@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, LogIn, Radio, SlidersHorizontal } from "lucide-react";
+import { AudioLines, Globe, LogIn, Radio, SlidersHorizontal } from "lucide-react";
 import { api, type Live, type RoomUp, type SavedRoom, type Settings } from "@/lib/api";
 import { applyTheme, type Theme } from "@/lib/theme";
 import { cx, Problem, Segmented } from "@/components/ui";
@@ -7,10 +7,11 @@ import { Join } from "@/pages/Join";
 import { Host } from "@/pages/Host";
 import { Room } from "@/pages/Room";
 import { Audio } from "@/pages/Audio";
+import { Network } from "@/pages/Network";
 import { useUpdate } from "@/lib/update";
 import { UpdateBox } from "@/components/UpdateBox";
 
-type View = "room" | "join" | "host" | "audio";
+type View = "room" | "join" | "host" | "audio" | "network";
 
 export function App() {
   const [view, setViewState] = useState<View>("join");
@@ -134,11 +135,13 @@ export function App() {
           </button>
         ))}
         <p className="mt-6 mb-1 px-2 text-[13px] text-ink-3">Setup</p>
-        <button type="button" aria-current={view === "audio" ? "page" : undefined} onClick={() => setView("audio")}
-          className={cx("flex h-8 items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150", view === "audio" ? "bg-raised font-medium text-ink" : "text-ink-2 hover:bg-raised hover:text-ink")}>
-          <SlidersHorizontal aria-hidden />
-          <span className="flex-1">Audio</span>
-        </button>
+        {([["audio", "Audio", SlidersHorizontal], ["network", "Network", Globe]] as [View, string, typeof LogIn][]).map(([id, text, Icon]) => (
+          <button key={id} type="button" aria-current={view === id ? "page" : undefined} onClick={() => setView(id)}
+            className={cx("flex h-8 items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150", view === id ? "bg-raised font-medium text-ink" : "text-ink-2 hover:bg-raised hover:text-ink")}>
+            <Icon aria-hidden />
+            <span className="flex-1">{text}</span>
+          </button>
+        ))}
         <div className="mt-auto flex flex-col items-center gap-2 pt-3">
           <UpdateBox u={upd} inRoom={!!live} />
           {s && <Segmented label="Theme" value={s.theme as Theme} onChange={(t) => { applyTheme(t); update({ theme: t }); }}
@@ -151,6 +154,7 @@ export function App() {
           {s && view === "join" && <Join s={s} update={update} live={live} up={up} start={(r) => start(false, r)} goRoom={() => setView("room")} />}
           {s && view === "host" && <Host s={s} update={update} live={live} start={() => start(true)} goRoom={() => setView("room")} />}
           {s && view === "audio" && <Audio s={s} update={update} live={live} />}
+          {s && view === "network" && <Network s={s} update={update} />}
           {s && view === "room" && live && <Room s={s} live={live} leave={leave} />}
           {s && view === "room" && !live && <Join s={s} update={update} live={null} up={up} start={(r) => start(false, r)} goRoom={() => {}} />}
         </div>

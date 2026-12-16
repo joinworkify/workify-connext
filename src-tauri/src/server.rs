@@ -119,7 +119,7 @@ async fn handle(stream: tokio::net::TcpStream, state: Arc<State>) -> Result<()> 
     eprintln!("[server] + {id} {name}{}", if host { " (host)" } else { "" });
     broadcast_peers(&state);
 
-    // writer: queued messages + keepalive pings (tunnels drop idle links; clients use them to notice we're gone).
+    // writer: queued messages + keepalive pings (proxies drop idle links; clients use them to notice we're gone).
     // Ends when this peer leaves the map (its sender is dropped), after flushing.
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(Duration::from_secs(3));
@@ -271,7 +271,7 @@ mod tests {
         tokio::spawn(serve(l, "pw".into(), None, "Han".into(), std::future::pending()));
         let mut a = join(port, "a", None).await;
         next_where(&mut a, 2000, |m| matches!(text(m), Some(Ctl::Welcome { .. }))).await.unwrap();
-        assert_eq!(crate::client::probe(&format!("127.0.0.1:{port}")).await.unwrap(), ("Han".to_string(), 1));
+        assert_eq!(crate::client::probe(&format!("127.0.0.1:{port}"), None).await.unwrap(), ("Han".to_string(), 1));
         // the probe never showed up as a person
         assert!(next_where(&mut a, 500, |m| matches!(text(m), Some(Ctl::Peers { peers }) if peers.len() != 1)).await.is_none());
     }

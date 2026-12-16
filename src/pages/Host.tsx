@@ -46,7 +46,9 @@ export function Host({ s, update, live, start, goRoom }: {
         </Card>
         <Card className="flex flex-col gap-4">
           <Toggle checked={s.direct} onChange={(v) => update({ direct: v })} label="Allow direct connections"
-            hint="People on your network, Tailscale or a forwarded port join by room name or IP, without the tunnel" />
+            hint="People on your network, Tailscale or a forwarded port join by room name or IP" />
+          {s.direct && <Toggle checked={s.upnp} onChange={(v) => update({ upnp: v })} label="Open the port on my router"
+            hint="Asks your router (UPnP) so people on the internet can join by your public IP. Doesn't work on shared mobile or CGNAT connections" />}
           <Toggle checked={s.host_on_open} onChange={(v) => update({ host_on_open: v })} label="Start this room when the app opens"
             hint="With the next setting, the room comes back by itself after a restart" />
           <Toggle checked={login} onChange={(v) => api.loginItem(v).then(setLogin).catch(() => {})} label="Open Workify Connext when you log in" />

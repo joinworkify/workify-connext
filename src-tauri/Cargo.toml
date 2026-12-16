@@ -29,6 +29,9 @@ sonora = "0.3"
 mdns-sd = "0.23"
 if-addrs = "0.15"
 tauri-plugin-autostart = "2.7"
+igd-next = "0.18"
+tokio-rustls = "0.26"
+webpki-roots = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 screencapturekit = "12"

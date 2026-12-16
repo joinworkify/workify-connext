@@ -1,0 +1,13 @@
+[package]
+name = "connext-relay"
+version = "0.1.0"
+edition = "2024"
+description = "Relay that lets Workify Connext rooms be joined by name from anywhere"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+sha2 = "0.10"
+
+[profile.release]
+lto = true
+codegen-units = 1
